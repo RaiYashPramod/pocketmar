@@ -134,17 +134,17 @@ export class RemoteSim {
 }
 const id = () => { let t = sessionStorage.getItem('pm-token'); if (!t) { t = crypto.randomUUID(); sessionStorage.setItem('pm-token', t); } return t; }; // per tab: rejoin after a refresh, two tabs are two players
 /** Connects, keeps reconnecting while the match lasts. onStart(sim) runs for each (re)join. */
-export function connect({ name, role, onStart, onState }) {
+export function connect({ name, role, code = '', onStart, onState }) {
   let ws, sim = null, stop = false, delay = 400, tries = 0, room = sessionStorage.getItem('pm-room') || '';
   const open = () => {
     ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`); ws.binaryType = 'arraybuffer';
-    ws.onopen = () => ws.send(JSON.stringify({ t: 'hi', name, role, token: id(), room }));
+    ws.onopen = () => ws.send(JSON.stringify({ t: 'hi', name, role, token: id(), room, code }));
     ws.onmessage = ev => {
       if (typeof ev.data !== 'string') { sim?.snapshot(ev.data); return; } const m = JSON.parse(ev.data);
       if (m.t === 'welcome') { sim = new RemoteSim(m); room = m.room; sessionStorage.setItem('pm-room', room); delay = 400; tries = 0; const mine = ws; sim.send = x => { if (mine.readyState === 1 && mine.bufferedAmount < 20000) mine.send(JSON.stringify(x)); }; onStart(sim); } else sim?.message(m);
     };
     ws.onclose = e => {
-      if (stop || sim?.over) return; if (e.code === 4002) return onState('This match is open in another tab.', true); if (e.code === 4004) return onState('Station is full. Try again in a minute.', true);
+      if (stop || sim?.over) return; if (e.code === 4002) return onState('This match is open in another tab.', true); if (e.code === 4005) return onState('This private game is full or about to end. Try again in a few seconds.', true); if (e.code === 4004) return onState('Station is full. Try again in a minute.', true);
       if (++tries > 8) return onState('Cannot reach the station. Check your connection and try again.', true);
       onState('Connection lost. Rejoining...'); setTimeout(() => { if (!stop) open(); }, delay); delay = Math.min(delay * 2, 5000);
     };

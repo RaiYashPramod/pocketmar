@@ -15,6 +15,9 @@ Next.js app. Pages, game files and the match server deploy together on Vercel.
 - `lib/remote.js` is the browser side: predicts your own walking, smooths everyone else.
 - Never send anything that tells one player who the thieves are. `test/net.test.js` checks this.
 
+## Private games
+A 5-character code (`/?game=K7M2P`) picks the match; nothing is stored, the code simply names it. They are left out of the public counts.
+
 ## Deploy
 1. `npx vercel login`, then `npx vercel` in this folder.
 2. In the Vercel dashboard: Storage, add **Redis**, connect it to this project so `REDIS_URL` is set.

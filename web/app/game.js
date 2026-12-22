@@ -12,6 +12,9 @@ export default function Game() {
       <label>Your name<input id="name" maxLength={14} autoComplete="off" spellCheck={false} placeholder="Passenger" /></label>
       <p id="now" />
       <p className="row"><button data-r="thief">Join as thief</button><button data-r="police">Join as police</button></p>
+      <div id="pub"><p className="row"><button className="q" id="make">Create private game</button></p>
+        <form id="have" className="row"><input id="codein" maxLength={7} autoComplete="off" spellCheck={false} placeholder="Code" aria-label="Private game code" /><button className="q">Enter private game</button></form><p id="err" role="alert" /></div>
+      <div id="priv" hidden><p>Private game <b id="code" /></p><p>Send the link to your friends first, then join.</p><p className="row"><button className="q" id="copy">Copy invite link</button><button className="q" id="leave">Back to public game</button></p></div>
       <p id="mk" /><p><button className="q" data-r="thief" data-lab="1">Practice alone first</button></p>
     </div></div>
   </>;

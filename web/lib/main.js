@@ -16,23 +16,35 @@ const COMMON = '<b>WASD</b> walk &nbsp; <b>Shift</b> sprint &nbsp; <b>V</b> swit
 $('mp').innerHTML = 'Bheedpur Junction, 17:40, rush hour. Thieves rob the crowd and walk out with the loot. Police pick them out of 220 innocent people.';
 $('mk').innerHTML = COMMON;
 
+// ---------- private games: same station, but only people with the code get in ----------
+const LETTERS = '23456789ABCDEFGHJKMNPQRSTUVWXYZ', asCode = s => { const c = String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return c.length === 5 && [...c].every(l => LETTERS.includes(l)) ? c : ''; };
+let code = asCode(params.get('game'));
+function setCode(c) {
+  code = c; const u = new URL(location.href); c ? u.searchParams.set('game', c) : u.searchParams.delete('game'); u.searchParams.delete('role'); history.replaceState(null, '', u);
+  $('priv').hidden = !c; $('pub').hidden = !!c; $('code').textContent = c; $('copy').textContent = 'Copy invite link'; $('now').textContent = ''; $('err').textContent = ''; status();
+}
+$('make').onclick = () => setCode([...crypto.getRandomValues(new Uint32Array(5))].map(n => LETTERS[n % LETTERS.length]).join(''));
+$('leave').onclick = () => setCode('');
+$('have').onsubmit = e => { e.preventDefault(); const c = asCode($('codein').value); if (c) { $('codein').value = ''; setCode(c); } else $('err').textContent = 'Codes have 5 letters or numbers, without 0, 1, I, L or O.'; };
+$('copy').onclick = async () => { const l = `${location.origin}/?game=${code}`; try { await navigator.clipboard.writeText(l); $('copy').textContent = 'Link copied'; } catch { $('copy').textContent = l; } };
+
 let link = null, session = 0;
 $('name').value = localStorage.getItem('pm-name') || '';
 async function status() { // live numbers on the menu
   if ($('menu').style.display === 'none' || document.hidden) return;
   try {
-    const s = await (await fetch('/api/ws')).json(), m = s.matches[0];
-    $('now').textContent = `Playing now: ${s.thieves} ${s.thieves === 1 ? 'thief' : 'thieves'}, ${s.police} police.` + (m ? ` Match ends in ${(m.left / 60) | 0}:${String(m.left % 60).padStart(2, '0')}.` : ' You would open a new match. Bots fill empty places.');
+    const asked = code, s = await (await fetch('/api/ws' + (code ? '?game=' + code : ''))).json(), m = s.matches[0]; if (asked !== code) return;
+    $('now').textContent = `Playing now: ${s.thieves} ${s.thieves === 1 ? 'thief' : 'thieves'}, ${s.police} police.` + (m && code ? ` Ends in ${(m.left / 60) | 0}:${String(m.left % 60).padStart(2, '0')}.` : code ? ' The 4 minutes start when the first person joins.' : m ? ` Match ends in ${(m.left / 60) | 0}:${String(m.left % 60).padStart(2, '0')}.` : ' You would open a new match. Bots fill empty places.');
   } catch { $('now').textContent = ''; }
 }
-status(); setInterval(status, 5000);
+setCode(code); setInterval(status, 5000);
 const loading = t => { $('pa').textContent = t; $('pa').style.opacity = t ? 1 : 0; paT = t ? 1e9 : 0; };
 function play(role) { // a real match on the server
   unlock(); link?.close(); live = false; const mine = ++session, name = $('name').value.trim(); localStorage.setItem('pm-name', name);
   $('menu').style.display = 'none'; loading('Entering the station...');
   loadAssets().then(assets => {
     if (mine !== session) return;
-    link = connect({ name, role, onStart: s => { if (mine === session) begin(s, assets, s.role); }, onState: (t, end) => { if (mine !== session) return; if (end) { live = false; loading(''); menu('POCKETMAR', t); } else loading(t); } });
+    link = connect({ name, role, code, onStart: s => { if (mine === session) begin(s, assets, s.role); }, onState: (t, end) => { if (mine !== session) return; if (end) { live = false; loading(''); menu('POCKETMAR', t); } else loading(t); } });
   }).catch(e => { console.error(e); loading(''); menu('POCKETMAR', 'The station did not load. Check your connection and try again.'); });
 }
 function menu(title, text) { document.exitPointerLock?.(); $('mt').textContent = title; $('mp').textContent = text; $('menu').style.display = ''; status(); }
@@ -131,7 +143,7 @@ const put = (id, h) => { const e = $(id); if (e._h !== h) { e._h = h; e.innerHTM
 function hud(dt) {
   const me = sim.player, th = me.role === 'thief', n = sim.counts();
   const m = Math.max(0, Math.ceil(sim.left));
-  put('top', `<span>Thieves roaming <b>${n.thief}</b></span><span><b>${sim.lab ? 'Practice' : `${(m / 60) | 0}:${String(m % 60).padStart(2, '0')}`}</b></span><span>Police patrolling <b>${n.police}</b></span>`);
+  put('top', `<span>Thieves roaming <b>${n.thief}</b></span><span><b>${sim.lab ? 'Practice' : (code ? `${code} &nbsp; ` : '') + `${(m / 60) | 0}:${String(m % 60).padStart(2, '0')}`}</b></span><span>Police patrolling <b>${n.police}</b></span>`);
   const cd = (k, l) => { const t = (me.cd[k] || 0) - sim.time; return `${l} ${t > 0 ? Math.ceil(t) + 's' : 'ready'}`; };
   put('left', th
     ? `<div id="money">₹${me.loot}</div>on you, not safe yet<br>Escaped with ₹${me.banked || 0}<div class="bar"><i style="width:${me.stamina * 100}%"></i></div>${cd('ladoo', 'Ladoos')}, ${cd('coins', 'coins')}${me.heat > 0 ? '<br><b>Wanted! Run, or change clothes at KAPDA</b>' : ''}`

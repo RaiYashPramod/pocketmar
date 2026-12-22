@@ -9,12 +9,12 @@ const only = process.argv[2]; // part of a test name, to run just that one
 const T = async (n, f) => { if (only && !n.includes(only)) return; await f(); console.log('ok  ', n); };
 let tok = 0;
 class Player { // a browser without the pictures; lag is one way, milliseconds
-  constructor(hub, role, { lag = 0, token = 'test-token-' + ++tok, room = '', name = 'P' + tok } = {}) {
+  constructor(hub, role, { lag = 0, token = 'test-token-' + ++tok, room = '', code = '', name = 'P' + tok } = {}) {
     const ws = this.ws = new EventEmitter(); Object.assign(ws, { readyState: 1, bufferedAmount: 0 }); this.token = token; this.raw = []; this.bytes = 0; this.done = false;
     const later = f => (lag ? setTimeout(f, lag) : queueMicrotask(f));
     ws.send = m => { this.bytes += m.length; later(() => this.got(m)); }; ws.close = code => { if (ws.readyState === 1) { ws.readyState = 3; this.code = code; ws.emit('close'); } };
     this.say = m => later(() => ws.emit('message', Buffer.from(typeof m === 'string' ? m : JSON.stringify(m)), false));
-    hub.accept(ws, () => { this.done = true; }); this.say({ t: 'hi', name, role, token, room });
+    hub.accept(ws, () => { this.done = true; }); this.say({ t: 'hi', name, role, token, room, code });
   }
   got(m) {
     if (typeof m !== 'string') { this.snaps = (this.snaps || 0) + 1; this.sim?.snapshot(m.buffer.slice(m.byteOffset, m.byteOffset + m.length)); return; }
@@ -70,6 +70,14 @@ await T('two machines through Redis: one match, hidden handover, match end, host
   await until(() => far.over && a.over, 'result', 15000); assert(far.over.board.length === 3); const slots = await H.bus.slots(); assert(slots.every(x => !x), 'slot free for the next match');
   a.quit(); b.quit(); b2.quit(); const d = new Player(A, 'thief'), e = new Player(B, 'thief'); await until(() => d.snaps > 3 && e.snaps > 3, 'next match'); assert.notEqual(d.welcome.room, room.id);
   const h2 = A.rooms.has(d.welcome.room) ? A : B, other = h2 === A ? e : d; for (const r of h2.rooms.values()) clearInterval(r.timer); h2.bus.pub = () => {}; await until(() => other.code === 4001, 'told that the match is lost', 9000);
+});
+await T('private game: only people with the code get in, on any machine', async () => {
+  const R = process.env.TEST_REDIS ? { url: process.env.TEST_REDIS } : await fakeRedis(), A = new Hub(await RedisBus.open(R.url), { match: 12 }), B = new Hub(await RedisBus.open(R.url), { match: 12 }), code = 'K7M2P';
+  const a = new Player(A, 'thief', { code }), b = new Player(B, 'police', { code: 'k7m2p' }), pub = new Player(A, 'thief'), wrong = new Player(B, 'thief', { code: 'K7M2Q' }); await until(() => [a, b, pub, wrong].every(p => p.snaps > 3), 'all in');
+  assert.equal(a.welcome.room, b.welcome.room, 'friends together'); assert.equal(new Set([a, pub, wrong].map(p => p.welcome.room)).size, 3, 'strangers elsewhere');
+  await wait(2500); // counts are published on a heartbeat
+  const s = await A.status(); assert.equal(s.matches.length, 1, 'public list hides private games'); assert.deepEqual([s.thieves, s.police], [1, 0]); const mine = await B.status(code); assert.deepEqual([mine.thieves, mine.police], [1, 1]);
+  await until(() => a.over && b.over, 'result', 15000); a.quit(); b.quit(); const c = new Player(B, 'thief', { code }); await until(() => c.snaps > 3, 'same code, next match'); assert.notEqual(c.welcome.room, a.welcome.room); for (const p of [c, pub, wrong]) p.quit();
 });
 await T('cost of a match with 8 players', async () => {
   const hub = new Hub(new MemoryBus()), ps = Array.from({ length: 8 }, (_, i) => new Player(hub, i % 2 ? 'thief' : 'police')); await until(() => ps.every(p => p.snaps > 3), 'in'); for (const p of ps) clearInterval(p.timer); const room = [...hub.rooms.values()][0];

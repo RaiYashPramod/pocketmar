@@ -21,3 +21,5 @@ button{font:inherit;font-weight:800;font-size:18px;padding:12px 18px;border:3px 
 #menu input{font:inherit;font-size:18px;padding:10px 12px;border:3px solid #1c1408;border-radius:4px;background:#fff8dc;color:#1c1408;width:100%;margin-top:4px;user-select:text}#menu input:focus-visible{outline:4px solid #fff}
 #menu .row{display:flex;gap:10px;flex-wrap:wrap}#menu button+button{margin-left:0}#menu button.q{background:none;color:#1c1408;font-size:15px;padding:8px 12px;border-width:2px}
 #menu table{border-collapse:collapse;width:100%}#ob td{padding:3px 0;border-top:2px solid #1c140833}#ob td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+#menu [hidden]{display:none}#code{font:700 30px ui-monospace,Menlo,monospace;letter-spacing:.12em;margin-left:8px;user-select:text}
+#menu #codein{width:120px;margin:0;font-size:15px;padding:7px 10px;border-width:2px;text-transform:uppercase}#err:empty{display:none}

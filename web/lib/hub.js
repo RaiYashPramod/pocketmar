@@ -3,8 +3,9 @@
 // Without REDIS_URL everything happens inside this one process.
 import { randomUUID } from 'node:crypto';
 import { Room, MATCH, cleanName } from './room.js';
-const SLOTS = 6, TTL = 5000, SILENT = 6000;
-const K = i => `pocketmar:slot:${i}`;
+const SLOTS = 6, TTL = 5000, SILENT = 6000, PER_MACHINE = 3; // one match costs a good part of a core
+const K = i => `pocketmar:slot:${i}`; // public matches are numbered; a private one is keyed by its code
+export const cleanCode = s => { const c = typeof s === 'string' ? s.toUpperCase() : ''; return /^[2-9A-HJKMNP-Z]{5}$/.test(c) ? c : ''; };
 
 export class MemoryBus {
   constructor() { this.m = new Map(); }
@@ -12,6 +13,7 @@ export class MemoryBus {
   async slots() { return Array.from({ length: SLOTS }, (_, i) => this.at(i)); }
   async claim(i, v) { if (this.at(i)) return false; // no await between check and set: two people may join at once
     this.m.set(i, { v, x: Date.now() + TTL }); return true; }
+  async get(i) { return this.at(i); }
   async refresh(i, v) { this.m.set(i, { v, x: Date.now() + TTL }); }
   async release(i) { this.m.delete(i); }
 }
@@ -23,6 +25,7 @@ export class RedisBus {
     await Promise.all([b.c.connect(), b.s.connect()]); b.remote = true; return b;
   }
   async slots() { return (await this.c.mGet(Array.from({ length: SLOTS }, (_, i) => K(i)))).map(v => (v ? JSON.parse(v) : null)); }
+  async get(i) { const v = await this.c.get(K(i)); return v ? JSON.parse(v) : null; }
   async claim(i, v) { return (await this.c.set(K(i), JSON.stringify(v), { condition: 'NX', expiration: { type: 'PX', value: TTL } })) === 'OK'; }
   async refresh(i, v) { await this.c.set(K(i), JSON.stringify(v), { expiration: { type: 'PX', value: TTL } }); }
   async release(i) { await this.c.del(K(i)); }
@@ -40,8 +43,8 @@ export function unpack(b) { const out = []; for (let o = 0; o < b.length;) { con
 
 export class Hub {
   constructor(bus, opts = {}) { this.bus = bus; this.id = randomUUID().slice(0, 8); this.rooms = new Map(); this.relays = new Map(); this.opts = opts; }
-  async status() {
-    const s = (await this.bus.slots()).filter(Boolean);
+  async status(code = '') { // private matches are only reported to someone who knows the code
+    const s = (code ? [await this.bus.get(code)] : await this.bus.slots()).filter(Boolean);
     return { thieves: s.reduce((a, r) => a + r.t, 0), police: s.reduce((a, r) => a + r.p, 0), matches: s.map(r => ({ left: Math.max(0, Math.round((r.ends - Date.now()) / 1000)), players: r.t + r.p })) };
   }
   // ---------- one browser connection ----------
@@ -54,7 +57,7 @@ export class Hub {
       if (binary || ++S.n > 120) return; let m; try { m = JSON.parse(String(data)); } catch { return; } if (!m || typeof m !== 'object') return;
       if (m.t === 'hi' && !S.hello) {
         S.hello = true; clearTimeout(late);
-        const p = { name: cleanName(m.name), role: m.role === 'police' ? 'police' : 'thief', token: typeof m.token === 'string' && /^[\w-]{8,64}$/.test(m.token) ? m.token : randomUUID() };
+        const p = { name: cleanName(m.name), role: m.role === 'police' ? 'police' : 'thief', code: cleanCode(m.code), token: typeof m.token === 'string' && /^[\w-]{8,64}$/.test(m.token) ? m.token : randomUUID() };
         try { if (!await this.place(S, p, typeof m.room === 'string' ? m.room : '')) S.close(4004, 'station full'); } catch (e) { console.error('join failed', e); S.close(1011, 'join failed'); }
       } else if (m.t === 'i') { if (S.room) S.room.input(S, m); else if (S.relay) S.relay.out.push([S.cid, JSON.stringify(m)]); }
     });
@@ -66,12 +69,25 @@ export class Hub {
     ws.on('close', gone); ws.on('error', gone);
   }
   async place(S, p, again) {
+    if (p.code) return this.placePrivate(S, p);
     for (let tries = 0; tries < 12 && S.alive; tries++) {
       const slots = await this.bus.slots(), open = slots.map((r, i) => ({ r, i })).filter(x => x.r && (x.r.id === again || x.r.open)).sort((a, b) => (b.r.id === again) - (a.r.id === again) || (b.r.t + b.r.p) - (a.r.t + a.r.p));
       for (const { r } of open) if (await this.enter(S, p, r)) return true;
-      const free = slots.findIndex(r => !r); if (free < 0) return false;
-      const room = new Room(randomUUID().slice(0, 8), this.opts); if (await this.host(room, free)) { S.hosts = room; if (this.enter(S, p, { id: room.id, host: this.id })) return true; }
+      const free = slots.findIndex(r => !r); if (free < 0 || this.rooms.size >= PER_MACHINE) return false;
+      const room = new Room(randomUUID().slice(0, 8), this.opts); if (await this.host(room, free)) { S.hosts = room; if (await this.enter(S, p, { id: room.id, host: this.id })) return true; }
       await new Promise(r => setTimeout(r, 80 + Math.random() * 200)); // someone else opened it first: look again
+    }
+    return false;
+  }
+  async placePrivate(S, p) {
+    for (let tries = 0; tries < 12 && S.alive; tries++) {
+      const r = await this.bus.get(p.code);
+      if (r) { if (await this.enter(S, p, r)) return true; if (!r.open) { S.close(4005, 'private game full or ending'); return true; } }
+      else {
+        if (this.rooms.size >= PER_MACHINE) return false;
+        const room = new Room(randomUUID().slice(0, 8), this.opts); if (await this.host(room, p.code)) { S.hosts = room; if (await this.enter(S, p, { id: room.id, host: this.id })) return true; }
+      }
+      await new Promise(r => setTimeout(r, 80 + Math.random() * 200));
     }
     return false;
   }
@@ -120,6 +136,7 @@ class Relay { // players connected here whose match runs on another machine
     this.ready = hub.bus.sub(ch, buf => {
       this.seen = Date.now();
       for (const [cid, m] of unpack(buf)) {
+        if (typeof m === 'string' && m.startsWith('{"t":"over"')) this.seen = Date.now() + 8000; // results are up; the host has nothing more to say
         if (!cid) { for (const p of this.players.values()) if (p.in) p.S.send(m); continue; }
         const p = this.players.get(cid); if (!p) continue;
         if (typeof m === 'string' && !p.in) { if (m === '{"t":"no"}') { p.yes(false); continue; } p.in = true; p.yes(true); }
