@@ -16,7 +16,7 @@ Next.js app. Pages, game files and the match server deploy together on Vercel.
 - Never send anything that tells one player who the thieves are. `test/net.test.js` checks this.
 
 ## Private games
-A 5-character code (`/?game=K7M2P`) picks the match; nothing is stored, the code simply names it. They are left out of the public counts.
+A 5-character code (`/?game=K7M2P`) picks the match; nothing is stored, the code simply names it. They are left out of the public counts and have no bot thieves or police; someone who drops stands still until they return or lose the seat after 30 s.
 
 ## Deploy
 1. `npx vercel login`, then `npx vercel` in this folder.

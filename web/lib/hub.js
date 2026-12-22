@@ -85,7 +85,7 @@ export class Hub {
       if (r) { if (await this.enter(S, p, r)) return true; if (!r.open) { S.close(4005, 'private game full or ending'); return true; } }
       else {
         if (this.rooms.size >= PER_MACHINE) return false;
-        const room = new Room(randomUUID().slice(0, 8), this.opts); if (await this.host(room, p.code)) { S.hosts = room; if (await this.enter(S, p, { id: room.id, host: this.id })) return true; }
+        const room = new Room(randomUUID().slice(0, 8), { ...this.opts, bots: false }); if (await this.host(room, p.code)) { S.hosts = room; if (await this.enter(S, p, { id: room.id, host: this.id })) return true; }
       }
       await new Promise(r => setTimeout(r, 80 + Math.random() * 200));
     }

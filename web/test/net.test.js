@@ -79,6 +79,14 @@ await T('private game: only people with the code get in, on any machine', async 
   const s = await A.status(); assert.equal(s.matches.length, 1, 'public list hides private games'); assert.deepEqual([s.thieves, s.police], [1, 0]); const mine = await B.status(code); assert.deepEqual([mine.thieves, mine.police], [1, 1]);
   await until(() => a.over && b.over, 'result', 15000); a.quit(); b.quit(); const c = new Player(B, 'thief', { code }); await until(() => c.snaps > 3, 'same code, next match'); assert.notEqual(c.welcome.room, a.welcome.room); for (const p of [c, pub, wrong]) p.quit();
 });
+await T('private game has no bots; leaving never hands you to one; all 16 may pick the same side', async () => {
+  const H = new Hub(new MemoryBus(), { match: 60 }), code = 'N2B3T', a = new Player(H, 'thief', { code }); await until(() => a.snaps > 3, 'in');
+  const room = [...H.rooms.values()][0], sim = room.sim; assert(sim.chars.length <= 255); assert.deepEqual(sim.counts(), { thief: 1, police: 0 });
+  const b = new Player(H, 'police', { code }); await until(() => b.snaps > 3, 'police in'); assert.deepEqual(sim.counts(), { thief: 1, police: 1 });
+  const c = [...room.seats.values()].find(s => s.c.role === 'thief').c; a.quit(); await wait(400); const x = c.x, z = c.z; await wait(2500); assert(Math.hypot(c.x - x, c.z - z) < 1, 'left player stands still');
+  const more = Array.from({ length: 14 }, () => new Player(H, 'thief', { code })); await until(() => more.every(p => p.snaps > 3), 'all in'); assert.deepEqual(sim.counts(), { thief: 15, police: 1 });
+  room.seats.forEach(s => { if (!s.client) s.away = 30; }); await until(() => sim.counts().thief === 14, 'empty seat cleared'); assert(sim.chars.filter(k => k.role !== 'npc' && k.role !== 'cow' && k.state !== 'gone').every(k => k.player), 'only people'); for (const p of [b, ...more]) p.quit();
+});
 await T('cost of a match with 8 players', async () => {
   const hub = new Hub(new MemoryBus()), ps = Array.from({ length: 8 }, (_, i) => new Player(hub, i % 2 ? 'thief' : 'police')); await until(() => ps.every(p => p.snaps > 3), 'in'); for (const p of ps) clearInterval(p.timer); const room = [...hub.rooms.values()][0];
   let ms = 0, n = 0; const st = room.step.bind(room); room.step = () => { const t = performance.now(); st(); ms += performance.now() - t; n++; }; const b0 = ps[0].bytes, t0 = performance.now(); await wait(5000); const s = (performance.now() - t0) / 1000;

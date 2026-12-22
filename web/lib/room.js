@@ -6,12 +6,13 @@ const r2 = v => Math.round(v * 100) / 100, r3 = v => Math.round(v * 1000) / 1000
 export const cleanName = s => (typeof s === 'string' ? s : '').replace(/[^\p{L}\p{M}\p{N} ._-]/gu, '').trim().slice(0, 14) || 'Passenger';
 
 export class Room {
-  constructor(id, { match = MATCH } = {}) {
+  constructor(id, { match = MATCH, bots = true } = {}) {
+    this.bots = bots; // private games have none: only real players, plus the ordinary crowd
     this.id = id; this.match = match; this.clients = new Map(); this.seats = new Map(); this.tick = 0; this.over = false; this.empty = 0; this.info = '';
     this.ended = new Promise(r => { this._end = r; });
   }
   async start() {
-    const sim = this.sim = await createSim({ role: null, roundTime: this.match, seed: (Math.random() * 2 ** 31) | 0, extra: [6, 6] });
+    const sim = this.sim = await createSim({ role: null, roundTime: this.match, seed: (Math.random() * 2 ** 31) | 0, ...(this.bots ? { extra: [6, 6] } : { thieves: 0, police: 0, extra: [MAX_PLAYERS, MAX_PLAYERS] }) });
     const n = sim.chars.length; if (n > 255) throw new Error('too many characters for one-byte ids');
     // public ids are shuffled, otherwise "high id" would mean "thief"
     const ids = Array.from({ length: n }, (_, i) => i); for (let i = n - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
@@ -40,7 +41,7 @@ export class Room {
     this.sendWorld(client); this.sendMates();
     return true;
   }
-  leave(client) { const s = this.clients.get(client); if (!s) return; this.clients.delete(client); if (s.client === client) { s.client = null; s.away = 0; if (!this.over) { s.c.player = false; s.c.brain = { t: 3 }; Object.assign(s.c.input, { act: false, use: false, sprint: false, mx: 0, mz: 0 }); } this.sendMates(); } }
+  leave(client) { const s = this.clients.get(client); if (!s) return; this.clients.delete(client); if (s.client === client) { s.client = null; s.away = 0; if (!this.over) { if (this.bots) { s.c.player = false; s.c.brain = { t: 3 }; } Object.assign(s.c.input, { act: false, use: false, sprint: false, mx: 0, mz: 0 }); } this.sendMates(); } }
   input(client, m) {
     const s = this.clients.get(client); if (!s || this.over) return;
     const i = s.c.input, num = v => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0), k = m.k | 0;

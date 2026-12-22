@@ -34,7 +34,7 @@ async function status() { // live numbers on the menu
   if ($('menu').style.display === 'none' || document.hidden) return;
   try {
     const asked = code, s = await (await fetch('/api/ws' + (code ? '?game=' + code : ''))).json(), m = s.matches[0]; if (asked !== code) return;
-    $('now').textContent = `Playing now: ${s.thieves} ${s.thieves === 1 ? 'thief' : 'thieves'}, ${s.police} police.` + (m && code ? ` Ends in ${(m.left / 60) | 0}:${String(m.left % 60).padStart(2, '0')}.` : code ? ' The 4 minutes start when the first person joins.' : m ? ` Match ends in ${(m.left / 60) | 0}:${String(m.left % 60).padStart(2, '0')}.` : ' You would open a new match. Bots fill empty places.');
+    $('now').textContent = `Playing now: ${s.thieves} ${s.thieves === 1 ? 'thief' : 'thieves'}, ${s.police} police.` + (m && code ? ` Ends in ${(m.left / 60) | 0}:${String(m.left % 60).padStart(2, '0')}.` : code ? ' No bots, only people you invite. The 4 minutes start when the first person joins.' : m ? ` Match ends in ${(m.left / 60) | 0}:${String(m.left % 60).padStart(2, '0')}.` : ' You would open a new match. Bots fill empty places.');
   } catch { $('now').textContent = ''; }
 }
 setCode(code); setInterval(status, 5000);
