@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Hub, MemoryBus, RedisBus, pack, unpack } from '../lib/hub.js';
+import { RemoteSim } from '../lib/remote.js';
+import { decode, DT } from '../lib/net.js';
+import { fakeRedis } from './fake-redis.js';
+const wait = ms => new Promise(r => setTimeout(r, ms)), until = async (f, what, ms = 6000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('timed out: ' + what); await wait(20); } };
+const only = process.argv[2]; // part of a test name, to run just that one
+const T = async (n, f) => { if (only && !n.includes(only)) return; await f(); console.log('ok  ', n); };
+let tok = 0;
+class Player { // a browser without the pictures; lag is one way, milliseconds
+  constructor(hub, role, { lag = 0, token = 'test-token-' + ++tok, room = '', name = 'P' + tok } = {}) {
+    const ws = this.ws = new EventEmitter(); Object.assign(ws, { readyState: 1, bufferedAmount: 0 }); this.token = token; this.raw = []; this.bytes = 0; this.done = false;
+    const later = f => (lag ? setTimeout(f, lag) : queueMicrotask(f));
+    ws.send = m => { this.bytes += m.length; later(() => this.got(m)); }; ws.close = code => { if (ws.readyState === 1) { ws.readyState = 3; this.code = code; ws.emit('close'); } };
+    this.say = m => later(() => ws.emit('message', Buffer.from(typeof m === 'string' ? m : JSON.stringify(m)), false));
+    hub.accept(ws, () => { this.done = true; }); this.say({ t: 'hi', name, role, token, room });
+  }
+  got(m) {
+    if (typeof m !== 'string') { this.snaps = (this.snaps || 0) + 1; this.sim?.snapshot(m.buffer.slice(m.byteOffset, m.byteOffset + m.length)); return; }
+    this.raw.push(m); const j = JSON.parse(m); if (j.t === 'welcome') { this.welcome = j; this.sim = new RemoteSim(j); this.sim.send = x => this.say(x); this.run(); } else if (j.t === 'over') { this.over = j; this.sim.message(j); } else this.sim?.message(j);
+  }
+  run() { let last = performance.now(), acc = 0; this.timer = setInterval(() => { const n = performance.now(); acc = Math.min(acc + (n - last) / 1000, 0.1); last = n; while (acc >= DT) { this.keys?.(this.sim); this.sim.step(); acc -= DT; } this.sim.frame(0.016); this.each?.(this.sim); }, 8); }
+  quit() { clearInterval(this.timer); this.ws.close(1000); }
+}
+const inHub = (hub, p) => { for (const r of hub.rooms.values()) { const s = r.seats.get(p.token); if (s) return { room: r, seat: s, c: s.c }; } };
+
+await T('messages for many players survive packing', async () => {
+  const m = [['', Buffer.from([1, 2, 255])], ['abc', '{"x":"भीड़"}'], ['', '']]; assert.deepEqual(unpack(pack(m)), m);
+});
+await T('one machine: join, see the crowd, nothing reveals who is a thief', async () => {
+  const hub = new Hub(new MemoryBus()), cop = new Player(hub, 'police'), thief = new Player(hub, 'thief');
+  await until(() => cop.snaps > 5 && thief.snaps > 5, 'snapshots'); await wait(400);
+  assert.equal(hub.rooms.size, 1, 'both in one match'); const { room } = inHub(hub, thief), t = inHub(hub, thief).c, sim = room.sim;
+  const L = cop.welcome.looks; assert.equal(L.length, sim.chars.length); assert.deepEqual(new Set(L.map(l => l[4])), new Set([0, 1, 2]));
+  assert.equal(L.filter(l => l[4] === 1).length, sim.chars.filter(c => c.role === 'police').length, 'only police are marked');
+  const at = c => cop.sim.chars[room.net[c.id]]; let near = 0, all = 0; for (const c of sim.chars) if (c.state === 'walk') { all++; if (Math.hypot(at(c).x - c.x, at(c).z - c.z) < 1) near++; } assert(near / all > 0.97, `${near}/${all} people in the right place`);
+  t.steal = null; sim.emit('loot', t, 'Wallet ₹500'); await wait(300);
+  assert(thief.raw.some(m => m.includes('Wallet ₹500')), 'thief hears own theft'); assert(!cop.raw.some(m => m.includes('Wallet ₹500')), 'police must not'); assert(!cop.raw.some(m => m.includes('"mates"') && m.includes(room.net[t.id] + ',"')), 'police must not get thief names');
+  assert(!thief.done); cop.quit(); thief.quit(); await wait(50); room.finish(); await room.ended; await wait(20); assert(thief.done && cop.done, 'connections released'); assert.equal(hub.rooms.size, 0);
+});
+await T('nonsense input is ignored', async () => {
+  const hub = new Hub(new MemoryBus()), p = new Player(hub, 'thief'); await until(() => p.snaps > 2, 'join');
+  for (const m of ['{', 'null', '[]', '5', { t: 'i', s: 'x' }, { t: 'i', s: 1e9, x: 1e99, z: NaN, k: 'boo' }, { t: 'i', s: 1e9 + 1, x: { a: 1 }, k: -1 }, { t: 'hi', name: '<b>' }]) p.say(m);
+  await wait(300); const { c, room } = inHub(hub, p); assert(Number.isFinite(c.x + c.z) && Math.abs(c.input.mx) <= 1); assert(!room.over);
+  const q = new Player(hub, 'police', { name: '<img onerror=1>लम्बा नाम बहुत' }); await until(() => q.snaps > 2, 'join 2'); assert(!/[<>=]/.test(inHub(hub, q).seat.name)); p.quit(); q.quit(); room.finish();
+});
+await T('own movement under 80 ms lag each way: starts at once, stays close to the server', async () => {
+  const hub = new Hub(new MemoryBus()), p = new Player(hub, 'thief', { lag: 80 }); await until(() => p.sim?.auto, 'control'); const { c, room } = inHub(hub, p);
+  room.sim.place(c, 2, 38); for (const o of room.sim.chars) if (o !== c && o.z > 30) room.sim.place(o, o.x, 5); await wait(500);
+  let dir = 1, n = 0, sum = 0, big = 0, jump = 0, lx = null, lz; p.keys = s => { const i = s.player.input; i.mx = dir; i.mz = 0; i.sprint = true; }; const x0 = p.sim.player.x; await wait(150); assert(p.sim.player.x - x0 > 0.15, 'moved before any answer could arrive');
+  p.each = s => { const m = s.player; if (!s.auto) { lx = null; return; } const X = m.x + s.ex, Z = m.z + s.ez; if (lx !== null) jump = Math.max(jump, Math.hypot(X - lx, Z - lz)); lx = X; lz = Z; const h = s.hist.find(h => h.n === s.priv.a + s.priv.g - 1); if (h && h !== p.lh) { p.lh = h; const e = Math.hypot(h.x - s.priv.x, h.z - s.priv.z); n++; sum += e; if (e > 0.6) big++; } };
+  for (let i = 0; i < 6; i++) { dir = -dir; await wait(700); }
+  console.log(`      average error ${(sum / n * 100).toFixed(1)} cm over ${n} checks, above 60 cm: ${big}, largest single-frame jump ${(jump * 100).toFixed(0)} cm`); assert(sum / n < 0.3 && jump < 0.8); p.quit(); room.finish();
+});
+await T('drop and rejoin: same person, same money', async () => {
+  const hub = new Hub(new MemoryBus()), p = new Player(hub, 'thief'), o = new Player(hub, 'police'); await until(() => p.snaps > 2 && o.snaps > 2, 'join'); const { c, room } = inHub(hub, p); c.loot = 700; c.banked = 1200; p.quit(); await wait(200); assert.equal(c.player, false, 'bot covers');
+  c.state === 'walk' && (c.loot = 700); const q = new Player(hub, 'police', { token: p.token, room: room.id }); await until(() => q.snaps > 2, 'rejoin'); assert.equal(inHub(hub, q).c, c); assert.equal(q.welcome.role, 'thief'); assert.equal(c.banked, 1200); assert(c.player); q.quit(); o.quit(); room.finish();
+});
+await T('16 players fit, the 17th opens another match', async () => {
+  const hub = new Hub(new MemoryBus()), ps = Array.from({ length: 16 }, (_, i) => new Player(hub, i % 3 ? 'thief' : 'police')); await until(() => ps.every(p => p.welcome), 'all in'); assert.equal(hub.rooms.size, 1); assert.equal(new Set(ps.map(p => p.welcome.me)).size, 16);
+  const x = new Player(hub, 'thief'); await until(() => x.welcome, '17th'); assert.equal(hub.rooms.size, 2); const s = await hub.status(); assert.equal(s.matches.length, 2); for (const p of [...ps, x]) p.quit(); for (const r of [...hub.rooms.values()]) r.finish();
+});
+await T('two machines through Redis: one match, hidden handover, match end, host dying', async () => {
+  const R = process.env.TEST_REDIS ? { url: process.env.TEST_REDIS } : await fakeRedis(), A = new Hub(await RedisBus.open(R.url), { match: 14 }), B = new Hub(await RedisBus.open(R.url), { match: 14 });
+  const a = new Player(A, 'thief'), b = new Player(B, 'police'), b2 = new Player(B, 'thief'); await until(() => a.snaps > 3 && b.snaps > 3 && b2.snaps > 3, 'all three');
+  assert.equal(A.rooms.size + B.rooms.size, 1, 'one match, not two'); const H = A.rooms.size ? A : B, far = H === A ? b : a; assert.equal(a.welcome.room, b.welcome.room);
+  const { c, room } = inHub(H, far); far.keys = s => { s.player.input.mz = -1; }; const z = c.z; await wait(1200); assert(c.z < z - 0.8, 'player on the other machine walks'); const s = await A.status(); assert.deepEqual([s.thieves, s.police], [2, 1]);
+  if (R.log) { const c0 = R.log.cmds, y0 = R.log.bytes; await wait(2000); console.log(`      Redis traffic: ${((R.log.cmds - c0) / 2).toFixed(0)} commands and ${((R.log.bytes - y0) / 2048).toFixed(0)} KB per second`); }
+  await until(() => far.over && a.over, 'result', 15000); assert(far.over.board.length === 3); const slots = await H.bus.slots(); assert(slots.every(x => !x), 'slot free for the next match');
+  a.quit(); b.quit(); b2.quit(); const d = new Player(A, 'thief'), e = new Player(B, 'thief'); await until(() => d.snaps > 3 && e.snaps > 3, 'next match'); assert.notEqual(d.welcome.room, room.id);
+  const h2 = A.rooms.has(d.welcome.room) ? A : B, other = h2 === A ? e : d; for (const r of h2.rooms.values()) clearInterval(r.timer); h2.bus.pub = () => {}; await until(() => other.code === 4001, 'told that the match is lost', 9000);
+});
+await T('cost of a match with 8 players', async () => {
+  const hub = new Hub(new MemoryBus()), ps = Array.from({ length: 8 }, (_, i) => new Player(hub, i % 2 ? 'thief' : 'police')); await until(() => ps.every(p => p.snaps > 3), 'in'); for (const p of ps) clearInterval(p.timer); const room = [...hub.rooms.values()][0];
+  let ms = 0, n = 0; const st = room.step.bind(room); room.step = () => { const t = performance.now(); st(); ms += performance.now() - t; n++; }; const b0 = ps[0].bytes, t0 = performance.now(); await wait(5000); const s = (performance.now() - t0) / 1000;
+  console.log(`      ${(n / s).toFixed(1)} steps/s, ${(ms / n).toFixed(2)} ms each = ${(ms / s / 10).toFixed(0)}% of one core here, ${((ps[0].bytes - b0) / s / 1024).toFixed(0)} KB/s to each player`); assert(n / s > 57);
+});
+process.exit(0);

@@ -1,0 +1,23 @@
+*{box-sizing:border-box}body{margin:0;overflow:hidden;background:#8d8069;font:600 15px/1.35 "Avenir Next","Trebuchet MS",sans-serif;color:#1c1408;user-select:none}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+.sg{background:#ffd21f;border:3px solid #1c1408;border-radius:4px;padding:6px 12px}
+#top{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:18px;white-space:nowrap}
+#top b{font-variant-numeric:tabular-nums}
+#left{position:fixed;left:14px;top:12px;width:210px}#left .bar{height:9px;background:#0003;margin-top:3px;border-radius:2px;overflow:hidden}#left .bar i{display:block;height:100%;background:#1c1408}
+#money{font-size:28px;font-weight:800;line-height:1.1}
+#map{position:fixed;right:14px;top:12px;border:3px solid #1c1408;border-radius:4px;background:#e9d0a2}
+#keys{position:fixed;left:14px;bottom:14px;background:#1c1408d9;color:#ffe9b8;padding:8px 12px;border-radius:4px;font-size:13px}#keys b{color:#ffd21f}
+#say{position:fixed;left:50%;bottom:15%;transform:translateX(-50%);text-align:center}#say div{display:inline-block;background:#1c1408e6;color:#fff;padding:8px 16px;border-radius:4px;font-size:17px}
+#say .bar{display:block;width:240px;height:14px;padding:0;margin:6px auto 0;overflow:hidden}#say .bar i{display:block;height:100%;background:#ffd21f}#say .bar.r i{background:#ff4b2b}
+#pa{position:fixed;top:66px;left:50%;transform:translateX(-50%);background:#1c1408;color:#ffb12b;font:700 17px ui-monospace,Menlo,monospace;padding:6px 14px;border-radius:4px;opacity:0;transition:opacity .3s;white-space:nowrap}
+.pop{position:fixed;left:0;top:0;font-weight:900;font-size:22px;color:#fff;-webkit-text-stroke:5px #1c1408;paint-order:stroke fill;pointer-events:none;white-space:nowrap}
+.pop.y{color:#ffd21f}.pop.r{color:#ff5a36;font-size:28px}.pop.s{font-size:16px}
+.mark{position:fixed;left:0;top:0;pointer-events:none;background:#ff4b2b;color:#fff;border:2px solid #1c1408;border-radius:4px;padding:1px 7px;font-size:13px}
+#menu{position:fixed;inset:0;display:grid;place-items:center;background:#1c140899}#menu>div{width:min(560px,92vw);padding:24px 28px}
+#menu h1{margin:0 0 4px;font-size:42px;line-height:1;font-weight:900}#menu p{margin:8px 0}
+button{font:inherit;font-weight:800;font-size:18px;padding:12px 18px;border:3px solid #1c1408;border-radius:4px;cursor:pointer;color:#fff;background:#b5381f}button+button{background:#2b4f91;margin-left:10px}button:hover{filter:brightness(1.12)}button:focus-visible{outline:4px solid #fff}
+#tune{position:fixed;right:14px;top:220px;bottom:14px;overflow:auto;width:270px;display:none;font-size:12px}#tune label{display:block;margin-top:5px}#tune input{width:100%}
+.mark.mate{background:#1c1408cc;border-color:#ffd21f;color:#ffe9b8}
+#menu input{font:inherit;font-size:18px;padding:10px 12px;border:3px solid #1c1408;border-radius:4px;background:#fff8dc;color:#1c1408;width:100%;margin-top:4px;user-select:text}#menu input:focus-visible{outline:4px solid #fff}
+#menu .row{display:flex;gap:10px;flex-wrap:wrap}#menu button+button{margin-left:0}#menu button.q{background:none;color:#1c1408;font-size:15px;padding:8px 12px;border-width:2px}
+#menu table{border-collapse:collapse;width:100%}#ob td{padding:3px 0;border-top:2px solid #1c140833}#ob td:last-child{text-align:right;font-variant-numeric:tabular-nums}

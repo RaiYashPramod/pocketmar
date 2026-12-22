@@ -1,0 +1,25 @@
+{
+  "name": "pocketmar",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node dev-server.mjs",
+    "build": "next build",
+    "start": "NODE_ENV=production node dev-server.mjs",
+    "test": "node test/sim.test.js && node test/net.test.js",
+    "test:round": "node test/round.test.js"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "@vercel/functions": "4.0.7",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "redis": "6.4.0",
+    "three": "0.188.0",
+    "ws": "8.23.4"
+  }
+}
