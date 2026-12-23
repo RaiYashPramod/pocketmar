@@ -55,7 +55,7 @@ await T('own movement under 80 ms lag each way: starts at once, stays close to t
 });
 await T('drop and rejoin: same person, same money', async () => {
   const hub = new Hub(new MemoryBus()), p = new Player(hub, 'thief'), o = new Player(hub, 'police'); await until(() => p.snaps > 2 && o.snaps > 2, 'join'); const { c, room } = inHub(hub, p); c.loot = 700; c.banked = 1200; p.quit(); await wait(200); assert.equal(c.player, false, 'bot covers');
-  c.state === 'walk' && (c.loot = 700); const q = new Player(hub, 'police', { token: p.token, room: room.id }); await until(() => q.snaps > 2, 'rejoin'); assert.equal(inHub(hub, q).c, c); assert.equal(q.welcome.role, 'thief'); assert.equal(c.banked, 1200); assert(c.player); q.quit(); o.quit(); room.finish();
+  c.state === 'walk' && (c.loot = 700); const q = new Player(hub, 'thief', { token: p.token, room: room.id }); await until(() => q.snaps > 2, 'rejoin'); assert.equal(inHub(hub, q).c, c); assert.equal(q.welcome.role, 'thief'); assert.equal(c.banked, 1200); assert(c.player); q.quit(); o.quit(); room.finish();
 });
 await T('16 players fit, the 17th opens another match', async () => {
   const hub = new Hub(new MemoryBus()), ps = Array.from({ length: 16 }, (_, i) => new Player(hub, i % 3 ? 'thief' : 'police')); await until(() => ps.every(p => p.welcome), 'all in'); assert.equal(hub.rooms.size, 1); assert.equal(new Set(ps.map(p => p.welcome.me)).size, 16);
@@ -86,6 +86,25 @@ await T('private game has no bots; leaving never hands you to one; all 16 may pi
   const c = [...room.seats.values()].find(s => s.c.role === 'thief').c; a.quit(); await wait(400); const x = c.x, z = c.z; await wait(2500); assert(Math.hypot(c.x - x, c.z - z) < 1, 'left player stands still');
   const more = Array.from({ length: 14 }, () => new Player(H, 'thief', { code })); await until(() => more.every(p => p.snaps > 3), 'all in'); assert.deepEqual(sim.counts(), { thief: 15, police: 1 });
   room.seats.forEach(s => { if (!s.client) s.away = 30; }); await until(() => sim.counts().thief === 14, 'empty seat cleared'); assert(sim.chars.filter(k => k.role !== 'npc' && k.role !== 'cow' && k.state !== 'gone').every(k => k.player), 'only people'); for (const p of [b, ...more]) p.quit();
+});
+await T('police powers over the network: officer gets rough circles without names, thief only gets the whistle warning', async () => {
+  const H = new Hub(new MemoryBus(), { match: 60 }), code = 'P4W5R', got = { a: [], b: [] }, a = new Player(H, 'thief', { code }), b = new Player(H, 'police', { code }); await until(() => a.snaps > 3 && b.snaps > 3, 'in');
+  const room = [...H.rooms.values()][0], find = r => [...room.seats.values()].find(s => s.c.role === r), t = find('thief'), p = find('police'); room.sim.place(p.c, 0, 34); room.sim.place(t.c, 4, 32); t.c.loot = 300;
+  for (const [k, s] of [['a', t], ['b', p]]) { const f = s.client.send.bind(s.client); s.client.send = m => { if (typeof m === 'string' && m.startsWith('{"t":"me"')) got[k].push(JSON.parse(m)); f(m); }; }
+  room.input(p.client, { t: 'i', s: 1e6, x: 0, z: 0, k: 16 | 32 }); await wait(1000);
+  const m = got.b.find(m => m.cam); assert(m, 'circles arrive'); assert.equal(m.cam[1].length, 1); assert.equal(m.cam[1][0].length, 3, 'position only'); assert(got.a.every(m => !m.cam)); t.c.trail = [{ t: room.sim.time - 4, x: 3, y: 0, z: 33, yaw: 0, lv: 0 }]; room.input(p.client, { t: 'i', s: 1e6 + 1, x: 0, z: 0, k: 128 | 256 | 4 }); room.input(p.client, { t: 'i', s: 1e6 + 2, x: 0, z: 0, k: 0 }); await wait(500); assert.equal(got.b.filter(m => m.fp).length, 1, 'footprints sent once'); assert.equal(got.b.find(m => m.fp)[ 'fp'][5].length, 1); assert(got.a.every(m => !m.fp)); assert(b.sim?.gatesShut !== 0); assert(room.sim.gatesShut > room.sim.time, 'gates'); assert(got.a.some(m => m.wh)); assert(got.b.every(m => !m.wh), 'officer is not told who was in range'); a.quit(); b.quit();
+});
+await T('arrest over the network: both sides see names and money, only the officer gets the arrest note', async () => {
+  const H = new Hub(new MemoryBus(), { match: 60 }), code = 'A7R3S', got = { a: [], b: [], ev: [] }, a = new Player(H, 'thief', { code, name: 'Meena' }), b = new Player(H, 'police', { code, name: 'Raju' }); await until(() => a.snaps > 3 && b.snaps > 3, 'in');
+  const room = [...H.rooms.values()][0], find = r => [...room.seats.values()].find(s => s.c.role === r), t = find('thief'), p = find('police'); t.c.loot = 300;
+  for (const [k, s] of [['a', t], ['b', p]]) { const f = s.client.send.bind(s.client); s.client.send = m => { if (typeof m === 'string') { const j = JSON.parse(m); if (j.t === 'me') got[k].push(j); if (j.t === 'ev' && k === 'a') got.ev.push(...j.ev); } f(m); }; }
+  room.sim.caught(t.c, p.c, 'tackle'); await wait(400); const r = got.a.find(m => m.bu); assert(r); assert.deepEqual([r.res.caught, r.res.loot, r.res.how, r.res.by], [true, 300, 'tackle', 'Raju']);
+  const e = got.ev.find(e => e.type === 'caught'); assert.deepEqual([e.by, e.who, e.loot], ['Raju', 'Meena', 300]); assert.equal(got.b.flatMap(m => m.ev || []).filter(e => e.type === 'arrest' && e.who === 'Meena').length, 1); assert.equal(got.a.flatMap(m => m.ev || []).filter(e => e.type === 'arrest').length, 0); a.quit(); b.quit();
+});
+await T('coming back on the other side works; coming back on the same side keeps the person', async () => {
+  const H = new Hub(new MemoryBus(), { match: 60 }), code = 'S7D3S', token = 'switching-sides-1', a = new Player(H, 'thief', { code, token }); await until(() => a.snaps > 3, 'in'); const me = a.welcome.me; a.quit(); await wait(100);
+  const b = new Player(H, 'thief', { code, token }); await until(() => b.snaps > 3, 'back'); assert.equal(b.welcome.me, me); // b stays connected: on a refresh the new line opens before the old one closes
+  const c = new Player(H, 'police', { code, token }); await until(() => c.snaps > 3, 'police'); assert.equal(c.welcome.role, 'police'); assert.deepEqual([...H.rooms.values()][0].sim.counts(), { thief: 0, police: 1 }); b.quit(); await wait(100); assert.equal([...H.rooms.values()][0].humans.p, 1, 'old line closing late changes nothing'); c.quit();
 });
 await T('cost of a match with 8 players', async () => {
   const hub = new Hub(new MemoryBus()), ps = Array.from({ length: 8 }, (_, i) => new Player(hub, i % 2 ? 'thief' : 'police')); await until(() => ps.every(p => p.snaps > 3), 'in'); for (const p of ps) clearInterval(p.timer); const room = [...hub.rooms.values()][0];

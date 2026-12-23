@@ -1,9 +1,10 @@
 // Scene, lighting and cameras. The station itself is modelled in art/station.py.
+import { CCTV, SCAN } from './sim.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Crowd, loadPeople } from './crowd.js';
 import { Boards } from './boards.js';
-import { obstacles, W, BR, heightAt, segHitsBox } from './world.js';
+import { obstacles, GATES, W, BR, heightAt, segHitsBox } from './world.js';
 
 const M4 = THREE.Matrix4, V3 = THREE.Vector3, Q = THREE.Quaternion;
 const std = (color, roughness = 0.75, o) => new THREE.MeshStandardMaterial({ color, roughness, ...o });
@@ -58,7 +59,12 @@ export class View {
     this.fans = []; for (const x of [-42, -30, -18, -6, 6, 18, 30, 42]) for (const z of [8.5, 24.5, 36]) { const f = fan.clone(true); f.position.set(x, 7.6, z); this.overhead.add(f); this.fans.push(f); }
     this.trains = sim.trains.map(t => { const g = new THREE.Group(), e = engine.clone(true); e.position.z = 24; g.add(e); for (const z of [8, -8, -24]) { const c = coach.clone(true); c.position.z = z; g.add(c); } g.position.x = t.x; s.add(g); return g; });
     this.boards = new Boards(s, sim, this.overhead); this.crowd = new Crowd(s, A.people, sim);
-    this.cowAndProps(); this.resize(); this._onr = () => this.resize(); addEventListener('resize', this._onr);
+    this.cowAndProps(); this.resize(); this._onr = () => this.resize(); addEventListener('resize', this._onr); this.warm();
+  }
+  warm() { // draw everything once, tiny, so nothing has to be sent to the graphics chip in the middle of a match
+    const undo = [], set = (o, k, v) => { const old = o[k]; undo.push(() => { o[k] = old; }); o[k] = v; };
+    this.scene.traverse(o => { set(o, 'visible', true); set(o, 'frustumCulled', false); if (o.isInstancedMesh) set(o, 'count', Math.max(1, o.count)); else if (o.geometry?.isInstancedBufferGeometry) set(o.geometry, 'instanceCount', 1); });
+    this.r.setViewport(0, 0, 16, 16); this.r.render(this.scene, this.cam); undo.reverse().forEach(f => f()); this.resize();
   }
   dispose() { removeEventListener('resize', this._onr); this.r.dispose(); }
   resize() { this.r.setPixelRatio(this.ratio); this.r.setSize(innerWidth, innerHeight, false); this.cam.aspect = innerWidth / innerHeight; this.cam.updateProjectionMatrix(); }
@@ -77,7 +83,11 @@ export class View {
     const sp = document.createElement('canvas'); sp.width = sp.height = 64; const q = sp.getContext('2d'), gr = q.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); q.fillStyle = gr; q.fillRect(0, 0, 64, 64);
     this.puffs = Array.from({ length: 90 }, () => { const o = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.pt ||= new THREE.CanvasTexture(sp), color: 0xcbb897, transparent: true, depthWrite: false })); o.visible = false; this.scene.add(o); return o; });
     const ring = (r0, r1, c, o) => { const m = new THREE.Mesh(new THREE.RingGeometry(r0, r1, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false, toneMapped: false })); m.visible = false; this.scene.add(m); return m; };
-    this.ring = ring(0.4, 0.46, 0xffffff, 0.8); this.me = ring(0.42, 0.5, 0x37e08a, 0.85); this.zones = Array.from({ length: 8 }, () => ring(3.05, 3.2, 0xff5a36, 0.8));
+    this.ring = ring(0.4, 0.46, 0xffffff, 0.8); this.me = ring(0.42, 0.5, 0x37e08a, 0.85); this.scan = ring(SCAN.r - 0.25, SCAN.r, 0x6a1fff, 0.8);
+    // footprints: one sole shape, drawn many times
+    const sole = new THREE.CircleGeometry(0.17, 14).rotateX(-Math.PI / 2).scale(1, 1, 1.9); this.prints = new THREE.InstancedMesh(sole, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.85, depthWrite: false, depthTest: false, toneMapped: false }), SCAN.max); this.prints.count = 0; this.prints.frustumCulled = false; this.scene.add(this.prints);
+    this.bars = new THREE.Group(); this.bars.visible = false; this.scene.add(this.bars); for (const x of GATES) for (let i = 0; i < 12; i++) for (const y of [0.55, 1.05]) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.1), new THREE.MeshStandardMaterial({ color: i % 2 ? 0xf4ead8 : 0xd8281c })); b.position.set(x - 2.75 + i * 0.5, y, 42.9); this.bars.add(b); }
+    this.cams = Array.from({ length: 16 }, () => { const m = ring(CCTV.r - 0.16, CCTV.r, 0x2fb4ff, 0.9); m.material.depthTest = false; return m; }); this.zones = Array.from({ length: 8 }, () => ring(3.05, 3.2, 0xff5a36, 0.8));
     this.m = new M4(); this.p = new V3(); this.q = new Q(); this.s = new V3(); this.c = new THREE.Color();
   }
   puff(x, y, z, n, sp = 2, size = 0.5) { for (let i = 0; i < n && this.parts.length < 90; i++) { const a = Math.random() * 6.28; this.parts.push({ x, y, z, vx: Math.cos(a) * sp * Math.random(), vy: Math.random() * sp * 0.5, vz: Math.sin(a) * sp * Math.random(), t: 0.7, s: size * (0.6 + Math.random() * 0.8) }); } }
@@ -92,6 +102,14 @@ export class View {
     for (const l of sim.loose) if (n < 60) this.coins.setMatrixAt(n++, m.makeRotationY(sim.time * 2).setPosition(l.x, (l.y || 0) + 0.12, l.z));
     this.boxes.count = this.trim.count = nb; this.balls.count = ns; this.pots.count = np; this.coins.count = n; for (const k of [this.boxes, this.trim, this.balls, this.pots, this.coins]) { k.instanceMatrix.needsUpdate = true; k.instanceColor.needsUpdate = true; }
     this.parts = this.parts.filter(k => (k.t -= dt) > 0); this.puffs.forEach((o, i) => { const k = this.parts[i]; o.visible = !!k; if (!k) return; k.x += k.vx * dt; k.y += k.vy * dt; k.z += k.vz * dt; k.vx *= 0.96; k.vz *= 0.96; o.position.set(k.x, k.y, k.z); o.scale.setScalar(k.s * (1.6 - k.t)); o.material.opacity = Math.min(1, k.t * 1.6); });
+    this.bars.visible = sim.gatesShut > sim.time; if (this.bars.visible) { const e = this.cam.position; for (const b of this.bars.children) b.visible = !(Math.abs(b.position.z - e.z) < 2.5 && Math.abs(b.position.x - e.x) < 5); } // not right in front of the lens
+    const P = sim.player?.prints; if (P !== this.printsFor) {
+      this.printsFor = P; this.prints.count = P ? P.list.length : 0; const o = new THREE.Object3D(), c = new THREE.Color(), old = new THREE.Color(0xb48cff), fresh = new THREE.Color(0x4a00e0);
+      P?.list.forEach((p, i) => { const s = i % 2 ? 0.2 : -0.2; o.position.set(p.x + Math.cos(p.yaw) * s, p.y + 0.05, p.z - Math.sin(p.yaw) * s); o.rotation.y = p.yaw; o.updateMatrix(); this.prints.setMatrixAt(i, o.matrix); this.prints.setColorAt(i, c.lerpColors(fresh, old, Math.min(1, p.age / SCAN.keep))); });
+      this.prints.instanceMatrix.needsUpdate = true; if (this.prints.instanceColor) this.prints.instanceColor.needsUpdate = true;
+    }
+    const sw = P ? (sim.time - P.at) / 0.8 : 2; this.scan.visible = sw >= 0 && sw < 1; if (this.scan.visible) { this.scan.position.set(P.x, P.y + 0.07, P.z); this.scan.scale.setScalar(Math.max(0.02, sw)); }
+    this.cams.forEach((z, i) => { const k = sim.player?.cctv?.spots[i]; z.visible = !!k; if (k) z.position.set(k.x, k.y + 0.06, k.z); });
     this.zones.forEach((z, i) => { const k = sim.commotions[i]; z.visible = !!k && sim.player?.role === 'police'; if (k) { z.position.set(k.x, 0.05, k.z); z.scale.setScalar(1 - k.calm * 0.7); } });
     const w = sim.cow; this.cowPh += w.speed * dt * 3; this.cow.position.set(w.x, w.y, w.z); this.cow.rotation.y = w.yaw; this.cowLegs.forEach((g, k) => { g.rotation.x = Math.sin(this.cowPh + (k % 3 ? Math.PI : 0)) * Math.min(0.8, w.speed * 0.4); });
     for (const f of this.fans) f.rotation.y += dt * 9; sim.trains.forEach((t, i) => { this.trains[i].position.z = -38 - t.off; this.trains[i].visible = t.off < 89; });

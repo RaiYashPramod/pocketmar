@@ -1,17 +1,14 @@
-import { createSim, DT, TUNE } from './sim.js';
+import { createSim, DT, TUNE, CCTV } from './sim.js';
 import { connect } from './remote.js';
 import { View, loadAssets } from './render.js';
 import { unlock, listen, sound, trainSound, crowdLevel, announce, state as audioState } from './audio.js';
 import { obstacles, GATES } from './world.js';
+import { createHud, esc } from './hud.js';
 
-const $ = id => document.getElementById(id), esc = s => String(s).replace(/[<&]/g, c => (c === '<' ? '&lt;' : '&amp;'));
+const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-let sim, view, live = false, acc = 0, last = 0, raf = 0, slow = 0, frames = 0, fpsT = 0, fps = 0;
+let sim, view, H, live = false, acc = 0, last = 0, raf = 0, slow = 0, frames = 0, fpsT = 0, fps = 0;
 const keys = {};
-const KEYS = {
-  thief: 'Hold <b>E</b> steal, let go when they show <b>?</b> &nbsp; <b>F</b> use &nbsp; <b>Space</b> shove / break free &nbsp; <b>C</b> act casual &nbsp; <b>1</b> ladoos &nbsp; <b>2</b> coins',
-  police: 'Hold <b>F</b> search person &nbsp; <b>Space</b> dive tackle &nbsp; Stand in red ring to calm crowd',
-};
 const COMMON = '<b>WASD</b> walk &nbsp; <b>Shift</b> sprint &nbsp; <b>V</b> switch camera';
 $('mp').innerHTML = 'Bheedpur Junction, 17:40, rush hour. Thieves rob the crowd and walk out with the loot. Police pick them out of 220 innocent people.';
 $('mk').innerHTML = COMMON;
@@ -60,7 +57,7 @@ function begin(s, assets, role) {
   view?.dispose();
   const old = $('c'), fresh = old.cloneNode(); old.replaceWith(fresh); // new WebGL context per round
   view = new View(sim, fresh, assets); view.mode = mode; view.yaw = sim.player.yaw = Math.PI;
-  $('hud').hidden = false; $('keys').innerHTML = COMMON + (sim.lab ? ' &nbsp; <b>T</b> physics sliders' : '') + '<br>' + KEYS[role];
+  $('hud').hidden = false; H = createHud(sim, code);
   $('pops').innerHTML = ''; pops.length = 0;
   window.game = { sim, view, audioState, scale: 1, // scale: slow motion / freeze for inspecting moves
     get fps() { return fps; } };
@@ -85,6 +82,11 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyC') { if (sim.lab) sim.player.idle = (sim.player.idle + 1) % 5; else i.casual = true; }
   if (e.code === 'Digit1') i.k1 = true;
   if (e.code === 'Digit2') i.k2 = true;
+  if (e.code === 'Digit3') i.k3 = true;
+  if (e.code === 'Digit4') i.k4 = true;
+  if (e.code === 'KeyF') i.tap = true;
+  if (e.code === 'KeyH') H.help();
+  if (/^Digit[1-4]$/.test(e.code)) H.press(e.code[5] - 1);
   if (e.code === 'KeyV') { view.mode = view.mode === 'behind' ? 'high' : 'behind'; view.hc = null; view.mode === 'high' ? document.exitPointerLock?.() : lock(); }
   if (e.code === 'KeyT' && sim.lab) { const t = $('tune').style; t.display = t.display === 'block' ? 'none' : 'block'; document.exitPointerLock?.(); }
 });
@@ -116,6 +118,8 @@ function handleEvents() {
   for (const e of sim.events) {
     const d = Math.hypot(e.x - f.x, e.z - f.z, (e.y || 0) - (f.y || 0)), mine = e.id === me.id, any = a => a[Math.floor(Math.random() * a.length)];
     if (e.type === 'announce') { announce([`hi_a${e.svc}`, `hi_${e.kind}${e.plat}`, `en_a${e.svc}`, `en_${e.kind}${e.plat}`]); $('pa').textContent = e.text; $('pa').style.opacity = 1; paT = 6; continue; }
+    if (e.type === 'gates') { $('pa').textContent = e.text; $('pa').style.opacity = 1; paT = 4; sound('whistle', f.x, f.z, 0.6, 40); continue; }
+    if (H.event(e)) continue;
     if (e.type === 'over') { finish(); continue; }
     if (e.type === 'horn') { sound('horn', e.x, e.z, 0.8, 140); continue; }
     if (d > 34) continue;
@@ -138,28 +142,8 @@ function finish() {
   menu(won, `Escaped with ₹${s.escaped}. Recovered ₹${s.recovered}. Arrests ${s.arrests}. Commotions calmed ${s.resolved}. People knocked over ${s.knocks}.`);
   $('ob').innerHTML = (sim.board || []).map(([n, r, v]) => `<tr><td>${esc(n)}</td><td>${r === 'thief' ? 'Thief' : 'Police'}</td><td>${r === 'thief' ? '₹' + v + ' escaped with' : v + ' arrests'}</td></tr>`).join('');
 }
-const bar = (v, r) => `<span class="bar ${r ? 'r' : ''}"><i style="width:${Math.max(0, Math.min(1, v)) * 100}%"></i></span>`;
-const put = (id, h) => { const e = $(id); if (e._h !== h) { e._h = h; e.innerHTML = h; } };
 function hud(dt) {
-  const me = sim.player, th = me.role === 'thief', n = sim.counts();
-  const m = Math.max(0, Math.ceil(sim.left));
-  put('top', `<span>Thieves roaming <b>${n.thief}</b></span><span><b>${sim.lab ? 'Practice' : (code ? `${code} &nbsp; ` : '') + `${(m / 60) | 0}:${String(m % 60).padStart(2, '0')}`}</b></span><span>Police patrolling <b>${n.police}</b></span>`);
-  const cd = (k, l) => { const t = (me.cd[k] || 0) - sim.time; return `${l} ${t > 0 ? Math.ceil(t) + 's' : 'ready'}`; };
-  put('left', th
-    ? `<div id="money">₹${me.loot}</div>on you, not safe yet<br>Escaped with ₹${me.banked || 0}<div class="bar"><i style="width:${me.stamina * 100}%"></i></div>${cd('ladoo', 'Ladoos')}, ${cd('coins', 'coins')}${me.heat > 0 ? '<br><b>Wanted! Run, or change clothes at KAPDA</b>' : ''}`
-    : `<div id="money">${me.arrests || 0} arrests</div>Trust ${Math.round(me.trust)}<div class="bar"><i style="width:${me.trust}%"></i></div>Stamina<div class="bar"><i style="width:${me.stamina * 100}%"></i></div>${sim.commotions.length ? `<b>HQ: ${esc(sim.commotions[0].label)}, go calm it</b>` : 'HQ: patrol, eyes open'}`);
-  let s = '';
-  if (me.state === 'gone') s = `<div>${me.result?.caught ? `Caught. Lost ₹${me.result.loot}.` : `Escaped with ₹${me.result?.loot ?? 0}!`} Back in ${Math.ceil(me.t)}</div>`;
-  else if (me.state === 'held') s = `<div>Mash SPACE to break free!</div>${bar(me.free, true)}`;
-  else if (me.state === 'suspended') s = '<div>Suspended for harassing passengers</div>';
-  else if (me.state !== 'walk') s = '';
-  else if (me.steal) s = `<div>${me.steal.o.glance ? 'LET GO!' : me.steal.behind ? 'Stealing...' : 'They can see you! Get behind'}</div>${bar(me.steal.prog)}${bar(me.steal.alert, true)}`;
-  else if (me.check) s = `<div>Searching...</div>${bar(me.check.prog)}`;
-  else if (me.useLabel) s = `<div>F: ${me.useLabel}</div>`;
-  else if (th && sim.stealTarget(me)) s = '<div>Hold E: pick pocket</div>';
-  else if (th && !me.bag && sim.bagNear(me)) s = '<div>E: grab suitcase</div>';
-  else if (me.winded) s = '<div>Out of breath</div>';
-  put('say', s);
+  H.update(dt, view);
   paT -= dt; if (paT < 0) $('pa').style.opacity = 0;
   for (let i = pops.length - 1; i >= 0; i--) {
     const p = pops[i]; p.t -= dt; p.y += dt * 0.7;
@@ -168,19 +152,16 @@ function hud(dt) {
     p.el.style.transform = q ? `translate(${q[0]}px,${q[1]}px) translate(-50%,-50%) scale(${Math.min(1, (1.3 - p.t) * 8)})` : 'translate(-999px,0)';
     p.el.style.opacity = Math.min(1, p.t * 3);
   }
-  // known thieves are tagged only while an officer actually sees them
-  let h = '';
-  for (const c of sim.marks(me)) { const q = view.project(c.x, 2.4 + c.y, c.z); if (q) h += `<div class="mark" style="transform:translate(${q[0]}px,${q[1]}px) translate(-50%,-50%)">CHOR</div>`; }
-  for (const { c, name } of sim.mates || []) if (c.state !== 'gone') { const q = view.project(c.x, 2.15 + c.y, c.z); if (q) h += `<div class="mark mate" style="transform:translate(${q[0]}px,${q[1]}px) translate(-50%,-50%)">${esc(name)}</div>`; }
-  put('marks', h);
 }
 function map() {
   const g = $('map').getContext('2d'), k = 1.6, X = x => (x + 48) * k + 1, Z = z => (z + 72) * k + 2, me = sim.player, f = view.focus;
   g.clearRect(0, 0, 156, 190);
   for (const o of obstacles) { g.fillStyle = o.kind === 'pit' ? '#8d7258' : o.kind === 'hq' ? '#3b5f9e' : '#a9875a'; g.fillRect(X(o.x0), Z(o.z0), o.w * k, o.d * k); }
   g.fillStyle = '#2f62b5'; for (const t of sim.trains) if (t.off < 5) g.fillRect(X(t.x - 1.6), Z(-70), 3.2 * k, 64 * k);
-  g.fillStyle = '#1f8f4a'; for (const x of GATES) g.fillRect(X(x - 3), Z(42), 6 * k, 4);
+  g.fillStyle = sim.gatesShut > sim.time ? '#e0321b' : '#1f8f4a'; for (const x of GATES) g.fillRect(X(x - 3), Z(42), 6 * k, 4);
   g.fillStyle = '#ff3b1d'; if (me.role === 'police') for (const m of sim.commotions) { g.beginPath(); g.arc(X(m.x), Z(m.z), 4 + Math.sin(sim.time * 6), 0, 7); g.fill(); }
+  g.fillStyle = '#5a10f0'; for (const p of me.prints?.list || []) g.fillRect(X(p.x) - 1, Z(p.z) - 1, 2, 2);
+  g.strokeStyle = '#0a84d6'; g.lineWidth = 2; for (const p of me.cctv?.spots || []) { g.beginPath(); g.arc(X(p.x), Z(p.z), CCTV.r * k, 0, 7); g.stroke(); }
   if (me.role === 'thief') { g.fillStyle = '#e08a1e'; g.beginPath(); g.arc(X(30), Z(26), 3, 0, 7); g.fill(); }
   if (f) { g.save(); g.translate(X(f.x), Z(f.z)); g.rotate(-me.yaw); g.fillStyle = '#1c1408'; g.beginPath(); g.moveTo(0, 6); g.lineTo(-4, -4); g.lineTo(4, -4); g.fill(); g.restore(); }
 }

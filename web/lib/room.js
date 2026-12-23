@@ -28,12 +28,13 @@ export class Room {
   look(c) { return [this.net[c.id], KINDS.indexOf(c.kind ?? 'shirt'), Math.fround(c.look?.seed ?? 0), c.look?.bagColor ?? 0, c.role === 'police' ? 1 : c.role === 'cow' ? 2 : 0]; }
   join(client, { name, role, token }) {
     let seat = this.seats.get(token); const old = seat?.client;
+    if (old && old !== client) { this.clients.delete(old); old.close(4002, 'opened elsewhere'); }
+    if (seat && role !== seat.c.role && this.joinable) { this.seats.delete(token); this.sim.unseat(seat.c); seat = undefined; } // came back and picked the other side
     if (!seat) {
       if (!this.joinable) return false;
       const want = role === 'police' ? 'police' : 'thief', c = this.sim.seat(want) || this.sim.seat(want === 'police' ? 'thief' : 'police'); if (!c) return false;
       seat = { token, c, name: cleanName(name) }; this.seats.set(token, seat);
     } else if (!seat.c.player) { seat.c.player = true; seat.c.input.sprint = false; }
-    if (old && old !== client) { this.clients.delete(old); old.close(4002, 'opened elsewhere'); }
     seat.client = client; seat.ack = seat.age = 0; seat.away = 0; this.clients.set(client, seat);
     const { sim, net } = this;
     client.send(JSON.stringify({ t: 'welcome', room: this.id, me: net[seat.c.id], role: seat.c.role, looks: sim.chars.map(c => this.look(c)).sort((a, b) => a[0] - b[0]), props: sim.props.map(p => this.prop(p)), tick: this.tick }));
@@ -46,8 +47,8 @@ export class Room {
     const s = this.clients.get(client); if (!s || this.over) return;
     const i = s.c.input, num = v => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0), k = m.k | 0;
     if (!Number.isInteger(m.s) || m.s <= s.ack) return;
-    s.ack = m.s; s.age = 0; i.mx = num(m.x); i.mz = num(m.z); i.sprint = !!(k & 1); i.act = !!(k & 2); i.use = !!(k & 4);
-    if (k & 8) i.dive = true; if (k & 16) i.k1 = true; if (k & 32) i.k2 = true; if (k & 64 && s.c.state === 'walk') s.c.idle = ((s.c.idle || 0) + 1) % 5;
+    s.ack = m.s; s.age = 0; i.mx = num(m.x); i.mz = num(m.z); i.sprint = !!(k & 1); i.act = !!(k & 2); if (k & 4 && !i.use) i.tap = true; i.use = !!(k & 4);
+    if (k & 8) i.dive = true; if (k & 16) i.k1 = true; if (k & 32) i.k2 = true; if (k & 128) i.k3 = true; if (k & 256) i.k4 = true; if (k & 64 && s.c.state === 'walk') s.c.idle = ((s.c.idle || 0) + 1) % 5;
   }
   pump() {
     const now = performance.now(); this.acc = Math.min(this.acc + (now - this.last) / 1000, 0.25); this.last = now; // a stall slows the match rather than exploding it
@@ -73,8 +74,9 @@ export class Room {
     for (const e of sim.events) {
       if (e.type === 'over') continue;
       const out = { ...e, x: r2(e.x), y: r2(e.y || 0), z: r2(e.z), v: undefined, id: e.id === undefined ? undefined : net[e.id] };
+      if (e.type === 'caught') { out.by = this.nameOf(e.by); out.who = this.nameOf(e.id); } if (e.type === 'escape') out.who = this.nameOf(e.id); if (e.type === 'arrest') out.who = this.nameOf(e.who);
       // a theft is known only to the thief; the warning twitch only to whoever is robbing that person
-      if (e.type === 'loot') { const s = [...this.seats.values()].find(s => s.c.id === e.id); if (s) (mine.get(s) || mine.set(s, []).get(s)).push(out); }
+      if (['loot', 'arrest', 'note'].includes(e.type)) { const s = [...this.seats.values()].find(s => s.c.id === e.id); if (s) (mine.get(s) || mine.set(s, []).get(s)).push(out); }
       else if (e.type === 'glance') { for (const s of this.seats.values()) if (s.c.steal?.o.id === e.id) (mine.get(s) || mine.set(s, []).get(s)).push(out); }
       else ev.push(out);
     }
@@ -87,16 +89,19 @@ export class Room {
     if (this.tick % 60 === 0) this.housekeeping();
     this.flush?.();
   }
+  nameOf(id) { if (id !== undefined) for (const s of this.seats.values()) if (s.c.id === id && s.client) return s.name; } // people only; bots stay nameless
   self(s, ev) { // everything only this player may know
     const { sim, net } = this, c = s.c, cd = {}; for (const k in c.cd) if (c.cd[k] > sim.time) cd[k] = r2(c.cd[k]);
     const walk = c.state === 'walk', tgt = walk && c.role === 'thief' && !c.steal ? sim.stealTarget(c) : null;
-    return { t: 'me', tick: this.tick, a: s.ack, g: s.age, x: r3(c.x), z: r3(c.z), yaw: r3(c.yaw), lv: c.lv, vx: r3(c.vx), vz: r3(c.vz), s: c.state, w: r2(c.t === Infinity ? 0 : c.t), dv: r2(c.dive || 0), tp: r2(c.trip || 0), sk: r2(c.skid || 0),
+    let fp; if (c.prints && s.prints !== c.prints) { s.prints = c.prints; const p = c.prints; fp = [r2(p.at), r2(p.to), r2(p.x), r2(p.y), r2(p.z), p.list.map(q => [r2(q.x), r2(q.y), r2(q.z), r2(q.yaw), r2(q.age)])]; } // once per scan, it can be long
+    return { t: 'me', fp, tick: this.tick, a: s.ack, g: s.age, x: r3(c.x), z: r3(c.z), yaw: r3(c.yaw), lv: c.lv, vx: r3(c.vx), vz: r3(c.vz), s: c.state, w: r2(c.t === Infinity ? 0 : c.t), dv: r2(c.dive || 0), tp: r2(c.trip || 0), sk: r2(c.skid || 0),
       st: r3(c.stamina), wd: c.winded ? 1 : 0, loot: c.loot, bk: c.banked || 0, h: r2(c.heat), tr: c.trust, ar: c.arrests || 0, fr: r2(c.free || 0), cd, u: c.useLabel && walk ? c.useLabel : null, bag: c.bag ? 1 : 0,
       ste: c.steal ? [net[c.steal.o.id], r2(c.steal.prog), r2(c.steal.alert), c.steal.behind ? 1 : 0] : null, chk: c.check ? [net[c.check.o.id], r2(c.check.prog)] : null,
-      tgt: tgt ? net[tgt.id] : null, nb: walk && c.role === 'thief' && !c.bag && sim.bagNear(c) ? 1 : 0, res: c.state === 'gone' ? c.result : null, mk: sim.marks(c).map(o => net[o.id]), ev };
+      tgt: tgt ? net[tgt.id] : null, nb: walk && c.role === 'thief' && !c.bag && sim.bagNear(c) ? 1 : 0, res: (c.state === 'gone' || c.bust) && c.result ? { ...c.result, by: this.nameOf(c.result.by) } : null, bu: c.bust ? r2(c.bust.t) : undefined, mk: sim.marks(c).map(o => net[o.id]), ev,
+      cam: c.cctv ? [r2(c.cctv.to), c.cctv.spots.map(p => [r2(p.x), r2(p.y), r2(p.z)])] : undefined, wh: c.role === 'thief' && c.whistled > sim.time ? r2(c.whistled) : undefined };
   }
   sendWorld(client) {
-    const { sim } = this, m = JSON.stringify({ t: 'world', loose: sim.loose.map(l => [r2(l.x), r2(l.y || 0), r2(l.z)]), com: sim.commotions.map(c => [r2(c.x), r2(c.z), r2(c.calm), c.label]) });
+    const { sim } = this, m = JSON.stringify({ t: 'world', gates: sim.gatesShut > sim.time ? r2(sim.gatesShut) : 0, loose: sim.loose.map(l => [r2(l.x), r2(l.y || 0), r2(l.z)]), com: sim.commotions.map(c => [r2(c.x), r2(c.z), r2(c.calm), c.label]) });
     if (client) client.send(m); else if (m !== this.lastWorld) { this.lastWorld = m; this.broadcast(m); }
   }
   sendMates() { for (const s of this.clients.values()) s.client.send(JSON.stringify({ t: 'mates', list: [...this.seats.values()].filter(o => o !== s && o.client && o.c.role === s.c.role).map(o => [this.net[o.c.id], o.name]) })); }

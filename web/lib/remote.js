@@ -12,7 +12,7 @@ for (const k of ['pace', 'move', 'turn', 'walls']) Predictor.prototype[k] = Sim.
 export class RemoteSim {
   constructor(w) {
     this.role = w.role; this.time = this.st = w.tick * DT; this.left = 0; this.over = false; this.lab = false; this.events = []; this.queue = []; this.loose = []; this.commotions = []; this.n = { thief: 0, police: 0 }; this.mates = [];
-    this.stats = { escaped: 0, recovered: 0, arrests: 0, knocks: 0, resolved: 0 }; this.lastSnap = w.tick; this.pred = new Predictor(); this.tick = 0; this.hist = []; this.ex = this.ez = 0; this.marked = [];
+    this.stats = { escaped: 0, recovered: 0, arrests: 0, knocks: 0, resolved: 0 }; this.lastSnap = w.tick; this.pred = new Predictor(); this.tick = 0; this.hist = []; this.ex = this.ez = 0; this.marked = []; this.gatesShut = 0;
     this.trains = TRACKS.map((x, k) => ({ x, k, state: 'away', t: 60, off: 90, svc: k, late: 0, told: false, box: { x0: x - 1.6, x1: x + 1.6, z0: TRAIN.z0, z1: TRAIN.z1 } }));
     this.chars = []; for (const l of w.looks) {
       const c = { id: l[0], x: 0, y: 0, z: 200, px: 0, pz: 200, vx: 0, vz: 0, yaw: 0, lv: 0, hop: 0, state: 'gone', t: 0, speed: 0, trip: 0, tripT: 1, cross: 0, skid: 0, dive: 0, jolt: { x: 0, z: 0 }, steal: null, check: null, glance: null, grabT: -9, shoveT: -9, heat: 0, task: null, bag: false, rag: null, lookV: 0, buf: [], r: l[4] === 2 ? 0.75 : 0.34, role: ['npc', 'police', 'cow'][l[4]] };
@@ -53,14 +53,14 @@ export class RemoteSim {
       for (const p of m.add) this.addProp(p);
       for (const id of m.del) { const o = this.byProp.get(id); if (o) { this.byProp.delete(id); this.props.splice(this.props.indexOf(o), 1); } }
       for (const e of m.ev) this.queue.push({ at: m.tick * DT, e });
-    } else if (m.t === 'world') { this.loose = m.loose.map(([x, y, z]) => ({ x, y, z })); this.commotions = m.com.map(([x, z, calm, label]) => ({ x, z, calm, label })); }
+    } else if (m.t === 'world') { this.gatesShut = m.gates; this.loose = m.loose.map(([x, y, z]) => ({ x, y, z })); this.commotions = m.com.map(([x, z, calm, label]) => ({ x, z, calm, label })); }
     else if (m.t === 'mates') this.mates = m.list.map(([id, name]) => ({ c: this.chars[id], name }));
     else if (m.t === 'over') { this.over = true; this.stats = m.stats; this.board = m.board; this.events.push({ type: 'over', x: 0, z: 0 }); }
   }
   self(m) {
     const me = this.player, p0 = this.priv; this.priv = m;
-    Object.assign(me, { loot: m.loot, banked: m.bk, heat: m.h, trust: m.tr, arrests: m.ar, free: m.fr, cd: m.cd, useLabel: m.u, t: m.w, bag: !!m.bag, result: m.res || (m.s === 'gone' ? me.result : null) });
-    if (Math.abs(me.stamina - m.st) > 0.12 || !this.auto) me.stamina = m.st; me.winded = !!m.wd; this.marked = m.mk;
+    Object.assign(me, { loot: m.loot, banked: m.bk, heat: m.h, trust: m.tr, arrests: m.ar, free: m.fr, cd: m.cd, useLabel: m.u, t: m.w, bag: !!m.bag, cctv: m.cam ? { to: m.cam[0], spots: m.cam[1].map(([x, y, z]) => ({ x, y, z })) } : null, whistled: m.wh || 0, result: m.res || (m.s === 'gone' ? me.result : null), bust: m.bu });
+    if (Math.abs(me.stamina - m.st) > 0.12 || !this.auto) me.stamina = m.st; me.winded = !!m.wd; this.marked = m.mk; if (m.fp) { const [at, to, x, y, z, l] = m.fp; me.prints = { at, to, x, y, z, list: l.map(([x, y, z, yaw, age]) => ({ x, y, z, yaw, age })) }; } else if (me.prints?.to < this.time) me.prints = null;
     if (m.ev) for (const e of m.ev) this.events.push(e);
     if (m.tp > 0 && !(p0?.tp > 0)) { me.trip = me.tripT = m.tp; }
     if (!this.auto) return;
@@ -79,10 +79,10 @@ export class RemoteSim {
   // ---------- 60 times a second: own player ----------
   step() {
     const m = this.priv, me = this.player, i = me.input; if (!m || this.over) return; this.tick++; this.pred.time = this.time;
-    if (this.tick % 2 === 0 || i.dive || i.k1 || i.k2 || i.casual) {
-      const k = (i.sprint ? 1 : 0) | (i.act ? 2 : 0) | (i.use ? 4 : 0) | (i.dive ? 8 : 0) | (i.k1 ? 16 : 0) | (i.k2 ? 32 : 0) | (i.casual ? 64 : 0);
+    if (this.tick % 2 === 0 || i.dive || i.k1 || i.k2 || i.k3 || i.k4 || i.tap || i.casual) {
+      const k = (i.sprint ? 1 : 0) | (i.act ? 2 : 0) | (i.use || i.tap ? 4 : 0) | (i.dive ? 8 : 0) | (i.k1 ? 16 : 0) | (i.k2 ? 32 : 0) | (i.casual ? 64 : 0) | (i.k3 ? 128 : 0) | (i.k4 ? 256 : 0);
       this.send?.({ t: 'i', s: this.tick, x: Math.round(i.mx * 1000) / 1000, z: Math.round(i.mz * 1000) / 1000, k });
-      i.dive = i.k1 = i.k2 = i.casual = false;
+      i.dive = i.k1 = i.k2 = i.k3 = i.k4 = i.tap = i.casual = false;
     }
     if (!this.auto) return;
     me.px = me.x; me.pz = me.z; me.trip = Math.max(0, me.trip - DT);
@@ -141,7 +141,7 @@ export function connect({ name, role, code = '', onStart, onState }) {
     ws.onopen = () => ws.send(JSON.stringify({ t: 'hi', name, role, token: id(), room, code }));
     ws.onmessage = ev => {
       if (typeof ev.data !== 'string') { sim?.snapshot(ev.data); return; } const m = JSON.parse(ev.data);
-      if (m.t === 'welcome') { sim = new RemoteSim(m); room = m.room; sessionStorage.setItem('pm-room', room); delay = 400; tries = 0; const mine = ws; sim.send = x => { if (mine.readyState === 1 && mine.bufferedAmount < 20000) mine.send(JSON.stringify(x)); }; onStart(sim); } else sim?.message(m);
+      if (m.t === 'welcome') { sim = new RemoteSim(m); room = m.room; role = m.role; sessionStorage.setItem('pm-room', room); delay = 400; tries = 0; const mine = ws; sim.send = x => { if (mine.readyState === 1 && mine.bufferedAmount < 20000) mine.send(JSON.stringify(x)); }; onStart(sim); } else sim?.message(m);
     };
     ws.onclose = e => {
       if (stop || sim?.over) return; if (e.code === 4002) return onState('This match is open in another tab.', true); if (e.code === 4005) return onState('This private game is full or about to end. Try again in a few seconds.', true); if (e.code === 4004) return onState('Station is full. Try again in a minute.', true);

@@ -76,6 +76,39 @@ await T('police: tackle catches loaded thief; wrong search costs trust', async (
   run(s, 1.5, () => { s.player.input.use = true; });
   assert.equal(s.player.trust, 85);
 });
+await T('CCTV: circles hold only thieves with loot, off centre, gone after a few seconds, then cooldown', async () => {
+  const s = await createSim({ ...quiet, thieves: 2, role: 'police' }), p = s.player, [a, b] = s.chars.filter(c => c.role === 'thief'); for (const t of [a, b]) { t.player = true; } put(s, p, 0, 34); put(s, a, 6, 30); put(s, b, -6, 30); a.loot = 500;
+  p.input.k1 = true; run(s, 0.1); assert.equal(p.cctv.spots.length, 1); const d = Math.hypot(p.cctv.spots[0].x - a.x, p.cctv.spots[0].z - a.z); assert(d > 0 && d <= 5, `${d}`);
+  run(s, 8.2); assert.equal(p.cctv, null); p.input.k1 = true; run(s, 0.1); assert.equal(p.cctv, null, 'cooldown'); assert.equal(a.heat, 0, 'never marks anyone');
+});
+await T('whistle: moving thief with loot is marked; one who freezes, is empty-handed or far away is not; crowd freezes', async () => {
+  for (const [loot, move, x, hit] of [[500, 1, 4, true], [500, 0, 4, false], [0, 1, 4, false], [500, 1, 24, false]]) {
+    const s = await createSim({ ...quiet, npcs: 1, thieves: 1, role: 'police' }), p = s.player, t = s.chars.find(c => c.role === 'thief'), n = s.chars.find(c => c.role === 'npc'); t.player = true; t.loot = loot; put(s, p, 0, 34); put(s, t, x, 30, Math.PI); put(s, n, -4, 34); n.task = { kind: 'go', poi: s.P.wait[0], t: 60 }; n.off = { x: 0, z: 0 };
+    p.input.k2 = true; let heat = 0, walked = 0; run(s, 2.5, () => { t.input.mz = s.time > 0.6 ? -move : -1; heat = Math.max(heat, t.heat); if (s.time > 0.7) walked = Math.max(walked, n.speed); }); assert.equal(heat > 0, hit, `loot ${loot} move ${move} x ${x}`); assert(walked < 0.3, 'passenger stands');
+  }
+});
+await T('search: one tap is enough; walking off cancels it', async () => {
+  for (const away of [false, true]) {
+    const s = await createSim({ ...quiet, thieves: 1, role: 'police' }), p = s.player, t = s.chars.find(c => c.role === 'thief'); t.player = true; t.loot = 500; put(s, p, 0, 30); put(s, t, 0, 31.1);
+    p.input.tap = true; run(s, 0.3); assert(p.check, 'started'); if (away) put(s, p, 0, 20); run(s, 1.3); assert.equal(p.arrests || 0, away ? 0 : 1);
+  }
+});
+await T('floor scan: shows where loot was carried, not the last steps, not empty-handed walkers', async () => {
+  const s = await createSim({ ...quiet, thieves: 2, role: 'police' }), p = s.player, [a, b] = s.chars.filter(c => c.role === 'thief'); a.player = b.player = true; a.loot = 500; put(s, p, 0, 26); put(s, a, 3, 34); put(s, b, -3, 34);
+  run(s, 5, () => { a.input.mz = b.input.mz = -1; }); p.input.k3 = true; run(s, 0.05); const l = p.prints.list; assert(l.length >= 5, `${l.length}`); assert(l.every(q => Math.abs(q.x - 3) < 1)); assert(l.every(q => Math.hypot(q.x - a.x, q.z - a.z) > 2.5), 'no fresh steps');
+  run(s, 10.2); assert.equal(p.prints, null);
+});
+await T('locked gates hold a loaded thief, then open; the wait is shared by all police', async () => {
+  const s = await createSim({ ...quiet, thieves: 1, police: 2, role: 'police' }), p = s.player, t = s.chars.find(c => c.role === 'thief'); t.player = true; t.loot = 500; put(s, t, s.P.gate[0].x, 41.5); put(s, p, 20, 10); for (const o of s.chars) if (o.role === 'police' && o !== p) { o.player = true; put(s, o, 24, 10); }
+  p.input.k4 = true; run(s, 8, () => { t.input.mz = 1; }); assert.equal(s.stats.escaped, 0); assert(s.chars.filter(c => c.role === 'police').every(c => c.cd.gates > s.time)); run(s, 3, () => { t.input.mz = 1; }); assert.equal(s.stats.escaped, 500);
+});
+await T('arrest: thief stands caught for a moment, cannot move, be arrested twice or break free, then comes back', async () => {
+  const s = await createSim({ ...quiet, thieves: 1, role: 'police' }), p = s.player, t = s.chars.find(c => c.role === 'thief'); t.player = true; t.loot = 500; put(s, p, 0, 30); put(s, t, 0, 31.1);
+  p.input.tap = true; const seen = []; run(s, 1.5, () => { seen.push(...s.events.splice(0)); }); assert(t.bust); assert.equal(t.state, 'held'); assert.equal(t.result.how, 'search'); const x = t.x, z = t.z;
+  assert.equal(seen.filter(e => e.type === 'arrest' && e.id === p.id && e.loot === 500).length, 1); const trust = p.trust;
+  run(s, 1, () => { t.input.mz = 1; t.input.dive = p.input.dive = p.input.tap = true; }); assert.equal(s.stats.arrests, 1); assert.equal(s.stats.recovered, 500); assert.equal(p.trust, trust, 'no penalty for bumping them'); assert(Math.hypot(t.x - x, t.z - z) < 0.6);
+  p.input.dive = p.input.tap = false; run(s, 1.5); assert.equal(t.state, 'gone'); assert.equal(t.bust, null); run(s, 3.5); assert.equal(t.state, 'walk'); assert.equal(t.loot, 0);
+});
 await T('police presence resolves commotion', async () => {
   const s = await createSim({ ...quiet, role: 'police' });
   put(s, s.player, 2, 30); s.commotion(2, 31, 'x');

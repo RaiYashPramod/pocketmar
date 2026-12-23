@@ -5,7 +5,7 @@ export default function Game() {
   useEffect(() => { import('../lib/main.js'); }, []);
   return <>
     <div id="stage"><canvas id="c" /></div>
-    <div id="hud" hidden><div id="top" className="sg" /><div id="left" className="sg" /><canvas id="map" width="156" height="190" /><div id="keys" /><div id="say" /></div>
+    <div id="hud" hidden><canvas id="map" width="156" height="190" /></div>
     <div id="pa" /><div id="pops" /><div id="marks" /><div id="tune" className="sg" />
     <div id="menu"><div className="sg">
       <h1 id="mt">POCKETMAR</h1><p id="mp" /><table><tbody id="ob" /></table>
