@@ -33,6 +33,8 @@ ob('stall', 30, 24, 5, 2.4, 2.4, { label: 'KAPDA', c: 0xe08a1e });
 for (const x of [-24, 0, 24]) ob('stall', x, -37, 3, 2, 2.4, { label: 'CHAI', c: 0xd8432f });
 ob('booth', 42, 6, 5, 4, 3.2, { label: 'ANNOUNCER' });
 ob('hq', 42, 39, 9, 6, 3.6, { label: 'POLICE' });
+ob('cell', 44.4, 34.4, 5, 3.2, 2.9); // barred lock-up in front of the police station
+export const CELL = { x: 44.4, z: 31.6, slot: i => ({ x: 42.6 + (i % 5) * 0.9, z: 33.4 + (Math.floor(i / 5) % 3) * 0.85 }) }; // x, z: where people stand at the door
 
 export const SPOT = { cloth: { x: 30, z: 26.4 }, booth: { x: 42, z: 9.2 } };
 
@@ -131,6 +133,7 @@ export function segHitsBox(x0, z0, x1, z1, o) {
 export const pois = [];
 const poi = (type, x, z, r = 2, extra = {}) => pois.push({ type, x, z, r, field: flowField(x, z, extra.lv || 0), lv: 0, ...extra });
 GATES.forEach(x => poi('gate', x, 42.5, 1.6));
+poi('cell', CELL.x, CELL.z, 1);
 [-45, -42, -39].forEach(x => poi('ticket', x, 10, 1.6, { fx: x, fz: 5 }));
 obstacles.filter(o => o.kind === 'stall').forEach(o => poi('stall', o.x, o.z1 + 1.3, 1.8, { fx: o.x, fz: o.z }));
 BENCHES.forEach(([x, z]) => [-0.7, 0, 0.7].forEach(d => poi('seat', x + d, z + 0.66, 0.3, { fz: z + 9, fx: x + d })));

@@ -222,6 +222,8 @@ export class Rig {
     if (mv > 0.01) { a.reset(); this.gait(a, run, cyc); p.mix(a, mv); }
     const sk = this.ease('sk', c.skid > 0 ? 1 : 0, dt, 22); if (sk > 0.02) { a.reset(); this.skid(a); p.mix(a, sk); }
     const he = this.ease('he', c.state === 'held' ? 1 : 0, dt, 14); if (he > 0.02) { a.reset(); this.held(a); p.mix(a, he); }
+    const cu = this.ease('cu', c.state === 'cuffed' ? 1 : 0, dt, 10); if (cu > 0.02) { a.copy(p); for (const h of ['L', 'R']) { this.arm(a, h, 46, 24, -34); this.hand(a, h, 'fist'); } this.r(a, 'chest', 6); this.r(a, 'neck', 10); this.r(a, 'head', 14); p.mix(a, cu); } // hands behind the back, head down
+    const ja = this.ease('ja', c.state === 'jailed' ? 1 : 0, dt, 5); if (ja > 0.02) { a.copy(p); for (const h of ['L', 'R']) { this.arm(a, h, 14, -76, 34); this.hand(a, h, 'fist'); } this.r(a, 'head', 6, Math.sin(this.t * 0.7) * 20); p.mix(a, ja); } // holding the bars
     const di = this.ease('di', c.dive > 0 ? 1 : 0, dt, 25); if (di > 0.02) { a.reset(); this.dive(a); p.mix(a, di); }
     if (c.state === 'getup') { a.reset(); this.crouch(a); p.mix(a, ss(0, 0.32, c.t)); }
 
@@ -245,12 +247,13 @@ export class Rig {
       this.r(p, 'chest', 0, this.look * 0.22 / RAD); this.r(p, 'neck', 0, this.look * 0.3 / RAD); this.r(p, 'head', 0, this.look * 0.38 / RAD); p.pupil = clamp(this.look * 0.5, -1, 1);
       // shove
       const st = now - c.shoveT; if (st < 0.42) { const e = st < 0.1 ? st / 0.1 : 1 - ss(0.16, 0.42, st); this.r(p, 'chest', 16 * e); a.copy(p); for (const h of ['L', 'R']) { this.arm(a, h, 22, -88, 14); this.hand(a, h, 'open'); } p.mix(a, e, this.up); }
+      if (c.grip) { const w = c.grip, g = this.toModel(c, w.x, 1.12, w.z), l = g.x > 0 ? 'L' : 'R'; g.x *= 0.72; this.reach(p, l, g, 1); this.hand(p, l, 'fist'); } // leading a prisoner by the arm
       // victim clutching a thief
       if (c.task?.kind === 'hold') { const g = this.toModel(c, c.task.who.x, 1.05, c.task.who.z).multiplyScalar(0.86); g.y = 1.02; for (const h of ['L', 'R']) { this.reach(p, h, g.clone().add(_v.set(h === 'L' ? 0.1 : -0.1, 0, 0)), 1); this.hand(p, h, 'fist'); } p.mouth = 3 + Math.sin(this.t * 18); }
     }
     const got = now - c.grabT, dip = this.ease('dip', !down && (c.steal || got < 0.55) ? 1 : 0, dt, 13); this.wallet.on = false;
     if (dip > 0.02 && !down) this.dip(p, c, dip, got);
-    this.bag.on = c.bag && !down;
+    this.bag.on = c.bag && !down && c.state !== 'cuffed';
     if (this.bag.on) {
       if (c.kind === 'coolie') { // porters carry it on the turban
         this.arm(p, 'L', -46, -14, 52); this.arm(p, 'R', -46, -14, 52); this.fk(p); this.bag.p.set(0, 0.62, 0).applyQuaternion(this.D.head).add(this.P.head); this.bag.rx = Math.PI / 2;

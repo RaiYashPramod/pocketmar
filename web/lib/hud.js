@@ -1,6 +1,6 @@
 // Everything drawn over the picture during a match. Elements are made once; each frame only touches what changed.
 import { CCTV, SCAN, WHISTLE, LOCK } from './sim.js';
-import { GATES } from './world.js';
+import { GATES, CELL } from './world.js';
 const $ = id => document.getElementById(id);
 export const esc = s => String(s).replace(/[<&]/g, c => (c === '<' ? '&lt;' : '&amp;'));
 const svg = d => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
@@ -14,11 +14,11 @@ const POWERS = {
   thief: [['ladoo', 'Ladoos', 14], ['coins', 'Coins', 18]],
 };
 const HELP = {
-  thief: 'Hold <kbd>E</kbd> behind someone to steal. Let go when they show <b>?</b><br><kbd>1</kbd> ladoos make chasers slip &nbsp; <kbd>2</kbd> coins draw a crowd<br><kbd>F</kbd> use &nbsp; <kbd>Space</kbd> shove, break free &nbsp; <kbd>C</kbd> act casual',
-  police: '<kbd>F</kbd> search the person in front &nbsp; <kbd>Space</kbd> dive tackle<br><kbd>1</kbd> find the area &nbsp; <kbd>2</kbd> freeze the crowd, a moving thief gets tagged<br><kbd>3</kbd> show footprints &nbsp; <kbd>4</kbd> shut the exits<br>Stand in a red ring to calm a crowd',
+  thief: 'Hold <kbd>E</kbd> behind someone to steal. Let go when they show <b>?</b><br><kbd>1</kbd> ladoos make chasers slip &nbsp; <kbd>2</kbd> coins draw a crowd<br><kbd>F</kbd> use &nbsp; <kbd>Space</kbd> shove, break free &nbsp; <kbd>C</kbd> act casual<br>Friend in jail? Hold <kbd>E</kbd> at the cell door. A key stolen from an officer opens it silently',
+  police: '<kbd>F</kbd> search the person in front &nbsp; <kbd>Space</kbd> dive tackle<br><kbd>1</kbd> find the area &nbsp; <kbd>2</kbd> freeze the crowd, a moving thief gets tagged<br><kbd>3</kbd> show footprints &nbsp; <kbd>4</kbd> shut the exits<br>Walk a caught thief to the police station to lock them up. If you fall, they run',
 };
 const HOW = { search: 'searched you', tackle: 'tackled you' };
-const TIP = { search: 'Keep away from police while carrying money.', tackle: 'Wanted? Lose them in the crowd or change clothes at KAPDA.', crowd: 'Steal from behind, and let go when they show a question mark.' };
+const TIP = { search: 'Mash Space on the way to slip free, or wait for a friend to knock the officer down.', tackle: 'Mash Space on the way to slip free, or wait for a friend to knock the officer down.', crowd: 'Steal from behind, and let go when they show a question mark.' };
 
 export function createHud(sim, code) {
   const root = $('hud'), th = sim.player.role === 'thief', powers = sim.lab && !th ? [] : POWERS[sim.player.role], cache = new Map();
@@ -35,8 +35,8 @@ export function createHud(sim, code) {
   const bar = el('powers', powers.map(([k, n], i) => `<div class="pw"><kbd>${i + 1}</kbd>${ICON[k]}<u></u><em></em><span>${n}</span></div>`).join('')), slots = [...bar.children].map(e => ({ e, cover: q(e, 'u'), num: q(e, 'em'), ready: true }));
   const say = el('say', '<div class="msg"></div><div class="meter a"><span></span><i></i></div><div class="meter b"><span></span><i></i></div>'), S = { msg: q(say, '.msg'), a: q(say, '.a'), b: q(say, '.b') };
   const wanted = el('wanted', '<b>WANTED</b><span></span><div class="bar"><i></i></div>'), frame = el('frame'), card = el('card', '<h2></h2><p class="why"></p><p class="money"></p><p class="tip"></p><div class="bar"><i></i></div><p class="back"></p>'), C = Object.fromEntries(['h2', '.why', '.money', '.tip', '.bar i', '.back'].map(s => [s, q(card, s)]));
-  const toastE = el('toast'), feed = el('feed'), keys = el('keys', `<kbd>WASD</kbd> walk &nbsp; <kbd>Shift</kbd> sprint &nbsp; <kbd>V</kbd> camera${sim.lab ? ' &nbsp; <kbd>T</kbd> physics sliders' : ''}<br>${HELP[sim.player.role]}`), hint = el('hint', '<kbd>H</kbd> help');
-  show(card, false); show(wanted, false); show(frame, false); show(toastE, false); show(say, false);
+  const toastE = el('toast'), feed = el('feed'), keys = el('keys', `<kbd>WASD</kbd> walk &nbsp; <kbd>Shift</kbd> sprint &nbsp; <kbd>V</kbd> camera${sim.lab ? ' &nbsp; <kbd>T</kbd> physics sliders' : ''}<br>${HELP[sim.player.role]}`), hint = el('hint', '<kbd>H</kbd> help'), mic = el('mic');
+  show(card, false); show(wanted, false); show(frame, false); show(toastE, false); show(say, false); show(mic, false);
   let toastT = 0, helpT = 25, seenC = null, seenP = null, wantMax = 1, arrestT = 0, arrest = null; const marks = [];
   const mark = (i, c, t, x, y) => { const m = marks[i] ||= (() => { const e = document.createElement('div'); $('marks').append(e); return e; })(); const k = 'mark ' + c; if (m.className !== k) m.className = k; text(m, t); m.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`; };
   $('marks').innerHTML = '';
@@ -51,8 +51,12 @@ export function createHud(sim, code) {
     },
     event(e) { // returns true when nothing else needs to show it
       const own = e.id === sim.player.id; // the card says it already
-      if (e.type === 'caught') { hud.news(`<b>${esc(e.by || (e.how === 'crowd' ? 'The crowd' : 'A constable'))}</b> caught <b>${esc(e.who || 'a thief')}</b>${e.loot ? `, ₹${e.loot} recovered` : ''}`, 'p'); if (own) e.text = ''; return false; }
+      if (e.type === 'caught') { hud.news(`<b>${esc(e.by || (e.how === 'crowd' ? 'The crowd' : 'A constable'))}</b> caught <b>${esc(e.who || 'a thief')}</b>`, 'p'); if (own) e.text = ''; return false; }
       if (e.type === 'escape') { hud.news(`<b>${esc(e.who || 'A thief')}</b> escaped with ₹${e.loot}`, 't'); if (own) e.text = ''; return false; }
+      if (e.type === 'jailed') { hud.news(`<b>${esc(e.who || 'A thief')}</b> is locked up${e.loot ? `, ₹${e.loot} recovered` : ''}`, 'p'); if (own) e.text = ''; return false; }
+      if (e.type === 'freed') { if (e.text !== 'AZAAD!') hud.news(`<b>${esc(e.who || 'A thief')}</b> got away from the police`, 't'); return false; }
+      if (e.type === 'breakout') { hud.news(`<b>${esc(e.who || 'A thief')}</b> opened the cell${e.quiet ? ' with a stolen key' : ''}: ${e.n} out`, 't'); return true; }
+      if (e.type === 'alarm') { if (!th) hud.toast('Jailbreak! Get to the police station', 'bad'); return true; }
       if (e.type === 'arrest') { arrest = e; arrestT = 2.8; return true; }
       if (e.type === 'note') { hud.toast(e.text, e.tone || ''); return true; }
       return false;
@@ -60,7 +64,7 @@ export function createHud(sim, code) {
     update(dt, view) {
       const me = sim.player, n = sim.counts(), now = sim.time, m = Math.max(0, Math.ceil(sim.left)), gone = me.state === 'gone', res = me.result;
       text(nT, n.thief); text(nP, n.police); text(clock, sim.lab ? 'Practice' : `${code ? code + '  ' : ''}${(m / 60) | 0}:${String(m % 60).padStart(2, '0')}`); cls(top, 'hurry', !sim.lab && m <= 30);
-      if (th) { text(L.money, `₹${me.loot}`); text(L.sub, me.loot ? 'on you. Reach an exit to keep it' : `Safe so far: ₹${me.banked || 0}`); text(L.hq, me.loot && me.banked ? `Safe so far: ₹${me.banked}` : ''); }
+      if (th) { text(L.money, `₹${me.loot}`); text(L.sub, me.loot ? 'on you. Reach an exit to keep it' : `Safe so far: ₹${me.banked || 0}`); text(L.hq, me.key ? 'You have a cell key' : me.loot && me.banked ? `Safe so far: ₹${me.banked}` : ''); }
       else { text(L.money, `${me.arrests || 0} ${me.arrests === 1 ? 'arrest' : 'arrests'}`); text(L.sub, ''); text(L.trust, Math.round(me.trust)); fill(L.tb, me.trust / 100); text(L.hq, sim.commotions.length ? `HQ: ${sim.commotions[0].label}, go calm it` : ''); }
       fill(L.sb, me.stamina); cls(left, 'winded', me.winded);
 
@@ -74,16 +78,23 @@ export function createHud(sim, code) {
 
       // one line of guidance: the most urgent thing only
       let t = '', a = null, b = null, tone = '';
+      const cells = sim.jail || (sim.inmates ? (sim.inmates().length ? [sim.inmates().length, 0] : 0) : 0), atCell = !me.lv && Math.hypot(CELL.x - me.x, CELL.z - me.z) < 2.3;
       if (gone || me.bust) t = '';
+      else if (me.state === 'cuffed') { t = 'Under arrest. Mash <kbd>Space</kbd> to slip free'; a = ['Loose', me.free]; tone = 'bad'; }
+      else if (me.state === 'jailed') t = `In the cell. Out in ${Math.max(1, Math.ceil(me.t))}, or sooner if a friend opens the door`;
       else if (me.state === 'held') { t = '<kbd>Space</kbd> Mash to break free!'; a = ['Free', me.free]; b = ['Time left', me.t / 4]; tone = 'bad'; }
       else if (me.state === 'suspended') { t = `Suspended for searching innocent people. Back in ${Math.max(1, Math.ceil(me.t))}`; tone = 'bad'; }
       else if (me.state !== 'walk') t = '';
+      else if (me.breaking > 0) { t = me.key ? 'Unlocking...' : 'Breaking the lock. Everyone can hear it!'; a = ['Door', me.breaking]; tone = me.key ? '' : 'bad'; }
+      else if (!th && me.escort) t = me.bust ? '' : 'Walk your prisoner to the police station';
+      else if (me.steal?.o.role === 'police') { t = me.steal.behind ? 'Taking the cell key...' : 'They can see you. Get behind them'; a = ['Key', me.steal.prog]; b = ['Suspicion', me.steal.alert]; }
       else if (me.steal) { const g = me.steal.o.glance; t = g ? 'LET GO OF <kbd>E</kbd>' : me.steal.behind ? 'Stealing...' : 'They can see you. Get behind them'; tone = g ? 'bad' : ''; a = ['Taking', me.steal.prog]; b = ['Suspicion', me.steal.alert]; }
       else if (th && me.whistled > now) { t = me.loot ? 'POLICE WHISTLE. STAND STILL!' : 'Police whistle'; tone = me.loot ? 'bad' : ''; }
       else if (th && me.loot && sim.gatesShut > now && me.z > 38) t = `Gates locked for ${Math.ceil(sim.gatesShut - now)}s. Wait, or take a train`;
       else if (me.check) { t = 'Searching...'; a = ['Search', me.check.prog]; }
       else if (me.useLabel) t = `<kbd>F</kbd> ${esc(me.useLabel)}`;
-      else if (th && sim.stealTarget(me)) t = '<kbd>E</kbd> Hold to pick pocket';
+      else if (th && cells && atCell) t = me.key ? '<kbd>E</kbd> Open the cell with your key' : '<kbd>E</kbd> Hold to break the cell open';
+      else if (th && sim.stealTarget(me)) t = sim.stealTarget(me).role === 'police' ? '<kbd>E</kbd> Hold to steal the cell key' : '<kbd>E</kbd> Hold to pick pocket';
       else if (th && !me.bag && sim.bagNear(me)) t = '<kbd>E</kbd> Grab suitcase';
       else if (!th && me.speed < 5 && sim.chars.some(o => { if ((o.role !== 'npc' && o.role !== 'thief') || o.state !== 'walk' || o.lv !== me.lv) return false; const x = o.x - me.x, z = o.z - me.z, d = Math.hypot(x, z); return d < 1.8 && (x * Math.sin(me.yaw) + z * Math.cos(me.yaw)) / (d || 1) > 0.3; })) t = '<kbd>F</kbd> Search';
       else if (me.winded) t = 'Out of breath';
@@ -96,23 +107,31 @@ export function createHud(sim, code) {
       if (arrest && (arrestT -= dt) <= 0) arrest = null; const mine = (gone || me.bust) && res;
       show(card, !!mine || !!arrest);
       if (mine) {
-        const left = gone ? Math.max(0, me.t) : 3 + (me.bust?.t ?? me.bust); card.className = res.caught ? 'bad' : 'good'; text(C.h2, res.caught ? 'CAUGHT' : 'ESCAPED');
-        text(C['.why'], res.caught ? (res.how === 'crowd' ? 'The crowd held on to you' : `${res.by || 'A constable'} ${HOW[res.how] || 'arrested you'}`) : res.how === 'train' ? 'You left by train' : 'You walked out of the station');
-        text(C['.money'], res.caught ? (res.loot ? `Lost ₹${res.loot}` : 'You had nothing on you') : `₹${res.loot} is safe`); text(C['.tip'], res.caught ? TIP[res.how] || '' : ''); fill(C['.bar i'], left / 5.2); text(C['.back'], `Back in ${Math.max(1, Math.ceil(left))}`);
+        const left = gone ? Math.max(0, me.t) : me.bust?.t ?? me.bust; card.className = res.caught && !res.served ? 'bad' : 'good'; text(C.h2, res.served ? 'RELEASED' : res.caught ? 'CAUGHT' : 'ESCAPED');
+        text(C['.why'], res.caught ? (res.served ? 'You served your time' : res.how === 'crowd' ? 'The crowd held on to you' : `${res.by || 'A constable'} ${HOW[res.how] || 'arrested you'}`) : res.how === 'train' ? 'You left by train' : 'You walked out of the station');
+        text(C['.money'], res.caught ? (res.served ? '' : res.loot ? `₹${res.loot} is gone if they lock you up` : 'You had nothing on you') : `₹${res.loot} is safe`); text(C['.tip'], res.caught && !res.served ? TIP[res.how] || '' : ''); fill(C['.bar i'], left / (gone ? 4 : 1.6)); text(C['.back'], gone ? `Back in ${Math.max(1, Math.ceil(left))}` : '');
       } else if (arrest) {
-        card.className = 'good small'; text(C.h2, 'ARRESTED'); text(C['.why'], typeof arrest.who === 'string' ? arrest.who : 'Thief caught'); text(C['.money'], arrest.loot ? `₹${arrest.loot} recovered` : 'No money on them'); text(C['.tip'], '+15 trust'); fill(C['.bar i'], arrestT / 2.8); text(C['.back'], '');
+        card.className = 'good small'; text(C.h2, 'LOCKED UP'); text(C['.why'], typeof arrest.who === 'string' ? arrest.who : 'Thief caught'); text(C['.money'], arrest.loot ? `₹${arrest.loot} recovered` : 'No money on them'); text(C['.tip'], '+15 trust'); fill(C['.bar i'], arrestT / 2.8); text(C['.back'], '');
       }
       if (toastT > 0 && (toastT -= dt) <= 0) show(toastE, false);
       if (helpT > 0) helpT -= dt; show(keys, helpT > 0); show(hint, helpT <= 0);
 
+      const vc = hud.voice; show(mic, !!vc); if (vc) { html(mic, (vc.talking ? 'Talking. Everyone near you can hear' : vc.on ? `<kbd>T</kbd> Hold to talk${vc.peers.size ? '' : ' (nobody else has voice on)'}` : 'Voice: listening only') + (vc.muted ? ' &nbsp; <kbd>M</kbd> Others muted' : ' &nbsp; <kbd>M</kbd> Mute others')); cls(mic, 'live', vc.talking); }
+
       // labels that hang in the world
-      let k = 0; const put = (c, t, x, y, z) => { const p = view.project(x, y, z); if (p) mark(k++, c, t, p[0], p[1]); };
+      let k = 0; const walking = me.state === 'walk', put = (c, t, x, y, z) => { const p = view.project(x, y, z); if (p) mark(k++, c, t, p[0], p[1]); };
       for (const c of sim.marks(me)) put('', 'CHOR', c.x, 2.4 + c.y, c.z);
       for (const p of me.cctv?.spots || []) put('cam', 'CCTV', p.x, p.y + 3.2, p.z);
-      for (const { c, name } of sim.mates || []) if (c.state !== 'gone') put('mate', name, c.x, 2.15 + c.y, c.z);
-      if (th && me.loot && !gone && !me.bust && !sim.lab) { const g = GATES.reduce((p, x) => (Math.abs(x - me.x) < Math.abs(p - me.x) ? x : p)), shut = sim.gatesShut - now, t2 = shut > 0 ? `LOCKED ${Math.ceil(shut)}s` : `EXIT ${Math.round(Math.hypot(g - me.x, 43 - me.z))} m`, c2 = shut > 0 ? '' : 'exit';
-        if (view.project(g, 3.2, 43)) put(c2, t2, g, 3.2, 43);
-        else { const d = Math.atan2(g - me.x, 43 - me.z) - (view.mode === 'high' ? Math.PI : view.yaw), s = Math.sin(d); mark(k++, c2, s > 0 ? `\u25C0 ${t2}` : `${t2} \u25B6`, s > 0 ? 80 : innerWidth - 80, innerHeight * 0.56); } } // off screen: point the shorter way round
+      for (const { c, name } of sim.mates || []) if (c.state !== 'gone') put(th ? 'mate' : 'mate blue', c.state === 'jailed' ? `${name}, in jail` : c.state === 'cuffed' ? `${name}, arrested` : name, c.x, 2.15 + c.y, c.z);
+      // a sign that hangs over a place, or sits at the screen edge pointing the shorter way round
+      const sign = (c, t, x, y, z) => { if (view.project(x, y, z)) return put(c, t, x, y, z); const d = Math.atan2(x - me.x, z - me.z) - (view.mode === 'high' ? Math.PI : view.yaw), s = Math.sin(d); edge.push([c, s > 0 ? `\u25C0 ${t}` : `${t} \u25B6`, s > 0]); }, edge = [], away = (x, z) => Math.round(Math.hypot(x - me.x, z - me.z));
+      if (!th && me.escort) sign('cam', `POLICE STATION ${away(CELL.x, CELL.z)} m`, CELL.x, 3.6, CELL.z);
+      if (th && cells && walking && Math.hypot(CELL.x - me.x, CELL.z - me.z) > 5) sign('mate', `JAIL: ${cells[0]} inside${cells[1] ? `, ${cells[1]}s` : ''}`, CELL.x, 3.6, 34);
+      for (const [, x, z, y] of sim.talkers || []) put('talk', '\u2022\u2022\u2022', x, y + 2.55, z);
+      const lit = me.lit?.who || me.lit; if (lit) put('', 'THIEF', lit.x, 2.45 + lit.y, lit.z);
+      const fresh = me.prints?.list[0]; if (fresh && !lit) sign('trail', `TRAIL ${away(fresh.x, fresh.z)} m`, fresh.x, fresh.y + 0.9, fresh.z);
+      if (th && me.loot && walking && !sim.lab) { const g = GATES.reduce((p, x) => (Math.abs(x - me.x) < Math.abs(p - me.x) ? x : p)), shut = sim.gatesShut - now, t2 = shut > 0 ? `LOCKED ${Math.ceil(shut)}s` : `EXIT ${away(g, 43)} m`; sign(shut > 0 ? '' : 'exit', t2, g, 3.2, 43); }
+      const rows = { true: 0, false: 0 }; for (const [c, t, l] of edge) mark(k++, c, t, l ? 100 : innerWidth - 100, innerHeight * 0.52 + 34 * rows[l]++);
       for (let i = k; i < marks.length; i++) if (marks[i].className !== 'mark off') marks[i].className = 'mark off';
     },
   };

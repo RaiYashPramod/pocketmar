@@ -1,9 +1,10 @@
 import { createSim, DT, TUNE, CCTV } from './sim.js';
 import { connect } from './remote.js';
 import { View, loadAssets } from './render.js';
-import { unlock, listen, sound, trainSound, crowdLevel, announce, state as audioState } from './audio.js';
+import { unlock, listen, sound, crowdLevel, announce, state as audioState } from './audio.js';
 import { obstacles, GATES } from './world.js';
 import { createHud, esc } from './hud.js';
+import { createVoice } from './voice.js';
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -25,7 +26,8 @@ $('leave').onclick = () => setCode('');
 $('have').onsubmit = e => { e.preventDefault(); const c = asCode($('codein').value); if (c) { $('codein').value = ''; setCode(c); } else $('err').textContent = 'Codes have 5 letters or numbers, without 0, 1, I, L or O.'; };
 $('copy').onclick = async () => { const l = `${location.origin}/?game=${code}`; try { await navigator.clipboard.writeText(l); $('copy').textContent = 'Link copied'; } catch { $('copy').textContent = l; } };
 
-let link = null, session = 0;
+let link = null, session = 0, voice = null;
+const quiet = () => { voice?.close(); voice = null; };
 $('name').value = localStorage.getItem('pm-name') || '';
 async function status() { // live numbers on the menu
   if ($('menu').style.display === 'none' || document.hidden) return;
@@ -37,16 +39,16 @@ async function status() { // live numbers on the menu
 setCode(code); setInterval(status, 5000);
 const loading = t => { $('pa').textContent = t; $('pa').style.opacity = t ? 1 : 0; paT = t ? 1e9 : 0; };
 function play(role) { // a real match on the server
-  unlock(); link?.close(); live = false; const mine = ++session, name = $('name').value.trim(); localStorage.setItem('pm-name', name);
+  unlock(); link?.close(); quiet(); live = false; const mine = ++session, talk = code && $('voice').checked && createVoice((t, tone) => H?.toast(t, tone)).then(v => { if (mine !== session) { v.close(); return null; } return (voice = v); }), name = $('name').value.trim(); localStorage.setItem('pm-name', name);
   $('menu').style.display = 'none'; loading('Entering the station...');
   loadAssets().then(assets => {
     if (mine !== session) return;
-    link = connect({ name, role, code, onStart: s => { if (mine === session) begin(s, assets, s.role); }, onState: (t, end) => { if (mine !== session) return; if (end) { live = false; loading(''); menu('POCKETMAR', t); } else loading(t); } });
+    link = connect({ name, role, code, onStart: (s, send) => { if (mine !== session) return; begin(s, assets, s.role); if (talk) talk.then(v => v?.join(send)); }, onVoice: m => voice?.message(m), onState: (t, end) => { if (mine !== session) return; if (end) { live = false; quiet(); loading(''); menu('POCKETMAR', t); } else loading(t); } });
   }).catch(e => { console.error(e); loading(''); menu('POCKETMAR', 'The station did not load. Check your connection and try again.'); });
 }
 function menu(title, text) { document.exitPointerLock?.(); $('mt').textContent = title; $('mp').textContent = text; $('menu').style.display = ''; status(); }
 async function start(role, lab = true) { // practice yard, runs in this tab only
-  unlock(); link?.close(); link = null; const mine = ++session; live = false;
+  unlock(); link?.close(); link = null; quiet(); const mine = ++session; live = false;
   $('menu').style.display = 'none';
   loading('Loading station...'); const assets = await loadAssets();
   const s = await createSim({ role, seed: (Math.random() * 1e9) | 0, npcs: 220, lab }); if (mine === session) begin(s, assets, role);
@@ -85,6 +87,7 @@ addEventListener('keydown', e => {
   if (e.code === 'Digit3') i.k3 = true;
   if (e.code === 'Digit4') i.k4 = true;
   if (e.code === 'KeyF') i.tap = true;
+  if (e.code === 'KeyM') voice?.mute();
   if (e.code === 'KeyH') H.help();
   if (/^Digit[1-4]$/.test(e.code)) H.press(e.code[5] - 1);
   if (e.code === 'KeyV') { view.mode = view.mode === 'behind' ? 'high' : 'behind'; view.hc = null; view.mode === 'high' ? document.exitPointerLock?.() : lock(); }
@@ -102,7 +105,7 @@ function readInput() {
   const f = on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown'), r = on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft');
   const y = view.mode === 'behind' ? view.yaw : Math.PI, s = Math.sin(y), c = Math.cos(y);
   i.mx = s * f - c * r; i.mz = c * f + s * r;
-  i.sprint = on('ShiftLeft', 'ShiftRight'); i.act = !!keys.KeyE; i.use = !!keys.KeyF;
+  i.sprint = on('ShiftLeft', 'ShiftRight'); i.act = !!keys.KeyE; i.use = !!keys.KeyF; i.talk = !!voice?.talk(keys.KeyT && document.hasFocus());
 }
 const pops = [];
 function pop(x, y, z, text, cls = '') {
@@ -119,9 +122,11 @@ function handleEvents() {
     const d = Math.hypot(e.x - f.x, e.z - f.z, (e.y || 0) - (f.y || 0)), mine = e.id === me.id, any = a => a[Math.floor(Math.random() * a.length)];
     if (e.type === 'announce') { announce([`hi_a${e.svc}`, `hi_${e.kind}${e.plat}`, `en_a${e.svc}`, `en_${e.kind}${e.plat}`]); $('pa').textContent = e.text; $('pa').style.opacity = 1; paT = 6; continue; }
     if (e.type === 'gates') { $('pa').textContent = e.text; $('pa').style.opacity = 1; paT = 4; sound('whistle', f.x, f.z, 0.6, 40); continue; }
+    if (e.type === 'alarm') { $('pa').textContent = e.text; $('pa').style.opacity = 1; paT = 4; for (const t of [0, 350, 700]) setTimeout(() => sound('whistle', e.x, e.z, 0.8, 90, 1.25), t); if (me.role === 'police') sound('chime', null, 0, 0.5); }
+    if (e.type === 'breakout') { view.doorT = 1.6; sound('thud', e.x, e.z, 0.9, 40, 1.5); }
+    if (e.type === 'jailed') { view.doorT = 0.35; sound('thud', e.x, e.z, 1, 40, 0.6); }
     if (H.event(e)) continue;
     if (e.type === 'over') { finish(); continue; }
-    if (e.type === 'horn') { sound('horn', e.x, e.z, 0.8, 140); continue; }
     if (d > 34) continue;
     if (e.type === 'loot' && !mine) continue; // pickpocketing is silent to everyone else
     const snd = { knock: 'thud', bump: 'bump', loot: 'cloth', chor: 'chor', caught: 'whistle', whistle: 'whistle', slip: 'skid', skid: 'skid' }[e.type];
@@ -132,12 +137,12 @@ function handleEvents() {
     if (e.type === 'skid') view.puff(e.x, (e.y || 0) + 0.1, e.z, 5);
     if (['caught', 'escape', 'poof'].includes(e.type)) view.puff(e.x, 1, e.z, 14, 2.5, 0.9);
     if (e.type === 'glance' && !(me.steal?.o.id === e.id)) continue;
-    if (e.text && e.type !== 'commotion') pop(e.x, 2 + (e.y || 0), e.z, e.text, ['chor', 'caught'].includes(e.type) || e.type === 'glance' ? 'r' : ['loot', 'escape', 'calm'].includes(e.type) ? 'y' : ['bump', 'wrong'].includes(e.type) ? 's' : '');
+    if (e.text && e.type !== 'commotion') pop(e.x, 2 + (e.y || 0), e.z, e.text, ['chor', 'caught', 'freed'].includes(e.type) || e.type === 'glance' ? 'r' : ['loot', 'escape', 'calm'].includes(e.type) ? 'y' : ['bump', 'wrong'].includes(e.type) ? 's' : '');
   }
   sim.events.length = 0;
 }
 function finish() {
-  live = false; document.exitPointerLock?.();
+  live = false; quiet(); document.exitPointerLock?.();
   sessionStorage.removeItem('pm-room'); const s = sim.stats, won = s.escaped > s.recovered ? 'Thieves win' : 'Police win';
   menu(won, `Escaped with ₹${s.escaped}. Recovered ₹${s.recovered}. Arrests ${s.arrests}. Commotions calmed ${s.resolved}. People knocked over ${s.knocks}.`);
   $('ob').innerHTML = (sim.board || []).map(([n, r, v]) => `<tr><td>${esc(n)}</td><td>${r === 'thief' ? 'Thief' : 'Police'}</td><td>${r === 'thief' ? '₹' + v + ' escaped with' : v + ' arrests'}</td></tr>`).join('');
@@ -156,12 +161,13 @@ function hud(dt) {
 function map() {
   const g = $('map').getContext('2d'), k = 1.6, X = x => (x + 48) * k + 1, Z = z => (z + 72) * k + 2, me = sim.player, f = view.focus;
   g.clearRect(0, 0, 156, 190);
-  for (const o of obstacles) { g.fillStyle = o.kind === 'pit' ? '#8d7258' : o.kind === 'hq' ? '#3b5f9e' : '#a9875a'; g.fillRect(X(o.x0), Z(o.z0), o.w * k, o.d * k); }
+  for (const o of obstacles) { g.fillStyle = o.kind === 'pit' ? '#8d7258' : o.kind === 'hq' || o.kind === 'cell' ? '#3b5f9e' : '#a9875a'; g.fillRect(X(o.x0), Z(o.z0), o.w * k, o.d * k); }
   g.fillStyle = '#2f62b5'; for (const t of sim.trains) if (t.off < 5) g.fillRect(X(t.x - 1.6), Z(-70), 3.2 * k, 64 * k);
   g.fillStyle = sim.gatesShut > sim.time ? '#e0321b' : '#1f8f4a'; for (const x of GATES) g.fillRect(X(x - 3), Z(42), 6 * k, 4);
   g.fillStyle = '#ff3b1d'; if (me.role === 'police') for (const m of sim.commotions) { g.beginPath(); g.arc(X(m.x), Z(m.z), 4 + Math.sin(sim.time * 6), 0, 7); g.fill(); }
   g.fillStyle = '#5a10f0'; for (const p of me.prints?.list || []) g.fillRect(X(p.x) - 1, Z(p.z) - 1, 2, 2);
   g.strokeStyle = '#0a84d6'; g.lineWidth = 2; for (const p of me.cctv?.spots || []) { g.beginPath(); g.arc(X(p.x), Z(p.z), CCTV.r * k, 0, 7); g.stroke(); }
+  if (sim.jail || sim.inmates?.().length) { g.fillStyle = Math.sin(sim.time * 7) > 0 ? '#fff' : '#ff3b1d'; g.beginPath(); g.arc(X(44.4), Z(34.4), 4, 0, 7); g.fill(); }
   if (me.role === 'thief') { g.fillStyle = '#e08a1e'; g.beginPath(); g.arc(X(30), Z(26), 3, 0, 7); g.fill(); }
   if (f) { g.save(); g.translate(X(f.x), Z(f.z)); g.rotate(-me.yaw); g.fillStyle = '#1c1408'; g.beginPath(); g.moveTo(0, 6); g.lineTo(-4, -4); g.lineTo(4, -4); g.fill(); g.restore(); }
 }
@@ -169,8 +175,7 @@ let shoutT = 0, stepD = 0, stallT = 3;
 function ambience(dt) { // footsteps, vendors, trains, crowd level
   const me = sim.player, f = view.focus; if (me.state === 'walk' && me.speed > 0.5) { stepD += me.speed * dt; const L = me.speed > 3 ? 1.35 : 0.62; if (stepD > L) { stepD = 0; sound('step' + Math.floor(Math.random() * 3), f.x, f.z, me.speed > 3 ? 0.42 : 0.16, 10, 0.9 + Math.random() * 0.2); } }
   if ((stallT -= dt) < 0) { stallT = 4 + Math.random() * 6; const S = obstacles.filter(o => ['CHAI', 'SAMOSA', 'PAAN'].includes(o.label)), o = S[Math.floor(Math.random() * S.length)], n = o.label === 'SAMOSA' ? 'v_samosa' : o.label === 'PAAN' ? 'v_paani' : Math.random() < 0.5 ? 'v_chai1' : 'v_chai2'; sound(n, o.x, o.z, 0.8, 30); }
-  sim.trains.forEach((t, i) => { const v = t.state === 'arriving' ? t.t / 5 : t.state === 'leaving' ? 1 - t.t / 6 : 0; trainSound(i, t.x, -8 - t.off, Math.max(v, t.state === 'arriving' ? 0.15 : 0)); if (t.state === 'arriving' && !t.sq && t.t < 3) { t.sq = 1; sound('brake', t.x, -20, 0.35, 90); } if (t.state === 'away') t.sq = 0; });
-  if (frames % 30 === 0) { let n = 0; for (const c of sim.chars) if (c.state !== 'gone' && Math.hypot(c.x - f.x, c.z - f.z) < 18) n++; crowdLevel(0.16 + Math.min(1, n / 55) * 0.42); }
+  if (frames % 30 === 0) { let n = 0; for (const c of sim.chars) if (c.state !== 'gone' && Math.hypot(c.x - f.x, c.z - f.z) < 18) n++; crowdLevel(0.11 + Math.min(1, n / 55) * 0.29); }
 }
 function loop(now) {
   raf = requestAnimationFrame(loop);
@@ -180,7 +185,7 @@ function loop(now) {
     readInput();
     while (acc >= DT) { sim.step(); acc -= DT; }
     sim.frame?.(dt);
-    handleEvents();
+    handleEvents(); if (voice) voice.place(sim.talkers || []); H.voice = voice;
   }
   view.frame(acc / DT, dt); if (live) ambience(dt);
   if (live) { hud(dt); if (frames % 6 === 0) map(); }

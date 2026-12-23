@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Crowd, loadPeople } from './crowd.js';
 import { Boards } from './boards.js';
-import { obstacles, GATES, W, BR, heightAt, segHitsBox } from './world.js';
+import { obstacles, GATES, CELL, W, BR, heightAt, segHitsBox } from './world.js';
 
 const M4 = THREE.Matrix4, V3 = THREE.Vector3, Q = THREE.Quaternion;
 const std = (color, roughness = 0.75, o) => new THREE.MeshStandardMaterial({ color, roughness, ...o });
@@ -40,7 +40,7 @@ export const loadAssets = () => (assets ||= (async () => {
 export class View {
   constructor(sim, canvas, A) {
     this.sim = sim; this.mode = 'behind'; this.yaw = Math.PI; this.pitch = 0.2; this.shake = 0; this.parts = [];
-    this.r = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.r = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: 'high-performance' });
     this.ratio = Math.min(devicePixelRatio, 1.5); this.r.shadowMap.enabled = true; this.r.shadowMap.type = THREE.PCFShadowMap;
     this.r.toneMapping = THREE.ACESFilmicToneMapping; this.r.toneMappingExposure = 1.12;
     const s = this.scene = new THREE.Scene(), sky = 0xd9cdb8; s.background = new THREE.Color(sky); s.fog = new THREE.Fog(sky, 30, 150);
@@ -87,8 +87,20 @@ export class View {
     // footprints: one sole shape, drawn many times
     const sole = new THREE.CircleGeometry(0.17, 14).rotateX(-Math.PI / 2).scale(1, 1, 1.9); this.prints = new THREE.InstancedMesh(sole, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.85, depthWrite: false, depthTest: false, toneMapped: false }), SCAN.max); this.prints.count = 0; this.prints.frustumCulled = false; this.scene.add(this.prints);
     this.bars = new THREE.Group(); this.bars.visible = false; this.scene.add(this.bars); for (const x of GATES) for (let i = 0; i < 12; i++) for (const y of [0.55, 1.05]) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.1), new THREE.MeshStandardMaterial({ color: i % 2 ? 0xf4ead8 : 0xd8281c })); b.position.set(x - 2.75 + i * 0.5, y, 42.9); this.bars.add(b); }
+    this.lockup();
     this.cams = Array.from({ length: 16 }, () => { const m = ring(CCTV.r - 0.16, CCTV.r, 0x2fb4ff, 0.9); m.material.depthTest = false; return m; }); this.zones = Array.from({ length: 8 }, () => ring(3.05, 3.2, 0xff5a36, 0.8));
     this.m = new M4(); this.p = new V3(); this.q = new Q(); this.s = new V3(); this.c = new THREE.Color();
+  }
+  lockup() { // the police cell: bars are one mesh, the door swings
+    const o = obstacles.find(o => o.kind === 'cell'), g = new THREE.Group(), steel = std(0x3b4248, 0.45, { metalness: 0.6 }), DOOR = 1.3, m = new M4();
+    const bars = (list, parent) => { const k = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.028, 0.028, o.h, 8), steel, list.length); list.forEach(([x, z], i) => k.setMatrixAt(i, m.makeTranslation(x, o.h / 2, z))); k.castShadow = true; k.frustumCulled = false; parent.add(k); };
+    const rail = (x, y, z, w, d, parent, h = 0.08) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), steel); b.position.set(x, y, z); b.castShadow = b.receiveShadow = true; parent.add(b); };
+    const list = [], cx = CELL.x; for (let x = o.x0; x <= o.x1 + 0.01; x += 0.2) if (Math.abs(x - cx) > DOOR / 2 - 0.05) list.push([x, o.z0]); for (let z = o.z0 + 0.2; z < o.z1; z += 0.2) list.push([o.x0, z], [o.x1, z]); bars(list, g);
+    for (const y of [0.06, 1.05, o.h - 0.04]) { for (const s of [-1, 1]) { const w = (o.w - DOOR) / 2; rail(cx + s * (DOOR + w) / 2, y, o.z0, w, 0.09, g); rail(s < 0 ? o.x0 : o.x1, y, o.z, 0.09, o.d, g); } } rail(cx, o.h - 0.04, o.z0, DOOR, 0.09, g, 0.12);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(o.w, o.d).rotateX(-Math.PI / 2), std(0x6f675c, 0.95)); floor.position.set(o.x, 0.015, o.z); floor.receiveShadow = true; g.add(floor);
+    const bench = std(0x7a5236, 0.8), b = new THREE.Mesh(new THREE.BoxGeometry(o.w - 0.3, 0.09, 0.4), bench); b.position.set(o.x, 0.45, o.z1 - 0.22); b.castShadow = b.receiveShadow = true; g.add(b);
+    const door = this.door = new THREE.Group(); door.position.set(cx - DOOR / 2, 0, o.z0); const dl = []; for (let x = 0.04; x < DOOR; x += 0.17) dl.push([x, 0]); bars(dl, door); for (const y of [0.1, 1.05, o.h - 0.14]) rail(DOOR / 2, y, 0, DOOR, 0.07, door); const lock = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.24, 0.14), std(0xd8a21c, 0.35, { metalness: 0.7 })); lock.position.set(DOOR - 0.12, 1.1, -0.04); lock.castShadow = true; door.add(lock); g.add(door);
+    this.scene.add(g); this.doorT = 0;
   }
   puff(x, y, z, n, sp = 2, size = 0.5) { for (let i = 0; i < n && this.parts.length < 90; i++) { const a = Math.random() * 6.28; this.parts.push({ x, y, z, vx: Math.cos(a) * sp * Math.random(), vy: Math.random() * sp * 0.5, vz: Math.sin(a) * sp * Math.random(), t: 0.7, s: size * (0.6 + Math.random() * 0.8) }); } }
   things(dt) {
@@ -108,6 +120,7 @@ export class View {
       P?.list.forEach((p, i) => { const s = i % 2 ? 0.2 : -0.2; o.position.set(p.x + Math.cos(p.yaw) * s, p.y + 0.05, p.z - Math.sin(p.yaw) * s); o.rotation.y = p.yaw; o.updateMatrix(); this.prints.setMatrixAt(i, o.matrix); this.prints.setColorAt(i, c.lerpColors(fresh, old, Math.min(1, p.age / SCAN.keep))); });
       this.prints.instanceMatrix.needsUpdate = true; if (this.prints.instanceColor) this.prints.instanceColor.needsUpdate = true;
     }
+    this.doorT = Math.max(0, this.doorT - dt); const da = this.doorT > 0 ? 1.7 : 0; if (this.door.rotation.y !== da) { this.door.rotation.y += (da - this.door.rotation.y) * Math.min(1, dt * 9); if (Math.abs(da - this.door.rotation.y) < 0.004) this.door.rotation.y = da; }
     const sw = P ? (sim.time - P.at) / 0.8 : 2; this.scan.visible = sw >= 0 && sw < 1; if (this.scan.visible) { this.scan.position.set(P.x, P.y + 0.07, P.z); this.scan.scale.setScalar(Math.max(0.02, sw)); }
     this.cams.forEach((z, i) => { const k = sim.player?.cctv?.spots[i]; z.visible = !!k; if (k) z.position.set(k.x, k.y + 0.06, k.z); });
     this.zones.forEach((z, i) => { const k = sim.commotions[i]; z.visible = !!k && sim.player?.role === 'police'; if (k) { z.position.set(k.x, 0.05, k.z); z.scale.setScalar(1 - k.calm * 0.7); } });
@@ -125,7 +138,7 @@ export class View {
       const ty = this.fy + 1.62, want = this.zoom || 3.9, cp = Math.cos(this.pitch), side = 0.32; // slightly over the shoulder
       const ox = f.x - Math.cos(this.yaw) * side, oz = f.z + Math.sin(this.yaw) * side; let ex = ox - Math.sin(this.yaw) * cp * want, ez = oz - Math.cos(this.yaw) * cp * want, k = 1;
       const block = o => { const h = segHitsBox(f.x, f.z, ex, ez, o); if (h >= 0) k = Math.min(k, h * 0.88); };
-      if (!me.lv) { for (const o of obstacles) if (o.h || o.kind === 'stair') block(o); for (const t of sim.trains) if (t.off < 40) block(t.box); }
+      if (!me.lv) { for (const o of obstacles) if (o.kind !== 'cell' && (o.h || o.kind === 'stair')) block(o); for (const t of sim.trains) if (t.off < 40) block(t.box); }
       for (const [v, lo, hi, p0] of [[ex, W.x0, W.x1, f.x], [ez, W.z0, W.z1, f.z]]) { if (v < lo) k = Math.min(k, (p0 - lo) / (p0 - v) * 0.93); if (v > hi) k = Math.min(k, (hi - p0) / (v - p0) * 0.93); }
       this.dist = Math.min(k, (this.dist ?? 1) + dt * 2); k = Math.max(0.12, this.dist); ex = ox + (ex - ox) * k; ez = oz + (ez - oz) * k;
       let ey = ty + 0.12 + Math.sin(this.pitch) * want * k; if (me.lv) ey = Math.max(ey, heightAt(ez, 1) + 0.7); this.cam.position.set(ex + sx, Math.max(0.3, ey) + sy, ez); this.cam.lookAt(ox + sx + Math.sin(this.yaw) * 2, ty - Math.sin(this.pitch) * 2 + 0.08, oz + Math.cos(this.yaw) * 2);

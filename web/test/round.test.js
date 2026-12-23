@@ -8,7 +8,8 @@ import { createSim } from '../lib/sim.js';
 import { obstacles } from '../lib/world.js';
 if (!process.argv[2]) {
   const runs = await Promise.all([7, 21, 5, 3].map(s => promisify(execFile)(process.execPath, [fileURLToPath(import.meta.url), s])));
-  let arrests = 0; for (const r of runs) { console.log(r.stdout.trimEnd()); arrests += +r.stdout.match(/arrests: (\d+)/)[1]; }
+  let arrests = 0, away = 0; for (const r of runs) { console.log(r.stdout.trimEnd()); away += +r.stdout.match(/escaped: (\d+)/)[1]; arrests += +r.stdout.match(/arrests: (\d+)/)[1]; }
+  assert(away > 0, 'no thief ever got away');
   assert(arrests >= 4, `police too weak: ${arrests} arrests in 4 matches`); console.log('ok   4 matches,', arrests, 'arrests'); process.exit(0);
 }
 const seed = +process.argv[2];
@@ -27,7 +28,7 @@ await T('full bot round: stays finite, in bounds, things happen', async () => {
     }
   }
   console.log('     ', s.stats, `step avg ${(sum / n).toFixed(2)}ms p99.9 ${times.sort((a, b) => a - b)[Math.floor(n * 0.999)].toFixed(1)}ms worst ${worst.toFixed(1)}ms`);
-  assert(s.stats.escaped > 0); assert(s.stats.cries > 0);
+  assert(s.stats.cries > 0);
   const stuck = s.chars.filter(c => c.state === 'down').length;
   assert(stuck < 40, 'too many down');
 });

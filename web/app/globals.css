@@ -41,5 +41,7 @@ kbd{display:inline-block;min-width:1.5em;padding:0 .35em;border-radius:3px;backg
 #toast{position:fixed;left:50%;bottom:216px;transform:translateX(-50%);padding:6px 14px;border-radius:4px;background:#1c1408e6;color:#ffe9b8;white-space:nowrap}#toast.good{background:#0a5c96;color:#fff}#toast.bad{background:#b3200a;color:#fff}
 #feed{position:fixed;right:14px;top:214px;display:grid;gap:5px;justify-items:end;font-size:14px}#feed div{max-width:290px;padding:4px 10px;border-radius:4px;background:#1c1408d9;color:#ffe9b8}#feed .p b:first-child{color:#8fc2ff}#feed .t b:first-child{color:#ffb12b}
 #keys{position:fixed;left:14px;bottom:14px;max-width:360px;padding:9px 12px;border-radius:4px;background:#1c1408e6;color:#ffe9b8;font-size:13px;line-height:1.75}#hint{position:fixed;left:14px;bottom:14px;padding:5px 10px;border-radius:4px;background:#1c1408d9;color:#ffe9b8;font-size:13px}
-.mark.exit{background:#1c7a3f}.mark.off{display:none}
+.mark.exit{background:#1c7a3f}.mark.mate{border-color:#ff8c1f}.mark.mate.blue{border-color:#40adff}.mark.talk{background:#fff;color:#1c1408}.mark.trail{background:#5a10f0}.mark.off{display:none}
 @media (max-width:1150px){#keys{bottom:104px}}@media (prefers-reduced-motion:reduce){#card{animation:none}}
+#mic{position:fixed;right:14px;bottom:14px;padding:5px 10px;border-radius:4px;background:#1c1408d9;color:#ffe9b8;font-size:13px}#mic.live{background:#1c7a3f;color:#fff}
+#menu .tick{display:flex;gap:10px;align-items:flex-start;margin:10px 0 0;font-size:14px;line-height:1.4}#menu .tick input{width:20px;height:20px;margin:1px 0 0;padding:0;flex:none;accent-color:#1c1408}

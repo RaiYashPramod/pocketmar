@@ -10,5 +10,5 @@ export async function GET(req) {
   const from = req.headers.get('origin'), host = req.headers.get('x-forwarded-host') || req.headers.get('host');
   if (from && new URL(from).host !== host) return new Response('wrong site', { status: 403 });
   let done; waitUntil(new Promise(r => { done = r; }));
-  return upgradeWebSocket(ws => hub.accept(ws, done), { maxPayload: 1024 });
+  return upgradeWebSocket(ws => hub.accept(ws, done), { maxPayload: 16384 });
 }

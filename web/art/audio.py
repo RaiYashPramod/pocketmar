@@ -39,18 +39,11 @@ for k in range(210):
     x = raw[rs.randint(len(raw))]; q = rs.uniform(.82, 1.22); x = np.interp(np.arange(0, len(x), q), np.arange(len(x)), x); dist = rs.uniform(0, 1); x = band(x, 160, 4200 - 3000 * dist) * (.9 - .68 * dist); pan = rs.uniform(.1, .9); at = rs.randint(n); ix = (at + np.arange(len(x))) % n
     mix[0][ix] += x * np.sqrt(1 - pan); mix[1][ix] += x * np.sqrt(pan)
 for c in (0, 1):
-    y = conv(mix[c], hall(2.3, 20 + c), .62, True); y /= y.std(); bed = band(rs.randn(n), 120, 700, True); bed /= bed.std(); steps = np.zeros(n)
+    y = conv(mix[c], hall(2.3, 20 + c), .62, True); y /= y.std(); steps = np.zeros(n)
     for a in rs.randint(0, n, 900): l = 700; e = np.exp(-np.arange(l) / 110) * rs.randn(l) * rs.uniform(.2, 1); steps[(a + np.arange(l)) % n] += e
-    mix[c] = y + bed * .22 + band(steps, 300, 2600, True) * .9
+    mix[c] = y + band(steps, 300, 2600, True) * .9
 save('crowd', np.tanh(mix / mix.std() * .3), 112); print('CROWD')
 def tn(d): return np.arange(int(d * SR)) / SR
-t = tn(2.6); env = np.minimum(1, t / .06) * np.minimum(1, np.maximum(0, (2.3 - t)) / .3); horn = sum(np.tanh(1.8 * np.sin(2 * np.pi * f * t * (1 + .002 * np.sin(2 * np.pi * 5 * t)) + p)) for f, p in ((311, 0), (370, 1), (466, 2), (156, .5))) * env
-save('horn', conv(band(horn + rs.randn(len(t)) * .12 * env, 150, 4200), hall(2.2, 5), .35), 72)
-n = 6 * SR; t = np.arange(n) / SR; rum = band(rs.randn(n), 28, 170, True); rum /= rum.std(); hiss = band(rs.randn(n), 900, 3800, True); hiss /= hiss.std(); cl = np.zeros(n)
-for k in range(8):
-    for d in (0, .13, .34, .47): a = int((k * .75 + d) * SR); l = 2600; cl[(a + np.arange(l)) % n] += np.exp(-np.arange(l) / 420) * (np.sin(np.arange(l) / SR * 2 * np.pi * 190) + rs.randn(l) * .7)
-save('train', np.tanh((rum * .8 + hiss * .08 + cl * 1.5) * .5), 72)
-t = tn(3.2); f = 2650 - 500 * t / 3.2 + 40 * np.sin(2 * np.pi * 7 * t); sq = np.sin(2 * np.pi * np.cumsum(f) / SR) * .5 + np.sin(2 * np.pi * np.cumsum(f * 1.51) / SR) * .3; e = np.minimum(1, t / .5) * np.maximum(0, 1 - t / 3.2) ** .6; save('brake', conv(sq * e * (.7 + .3 * rs.rand(len(t))) + band(rs.randn(len(t)), 2000, 7000) * e * .3, hall(1.8, 6), .4), 64)
 t = tn(2.4); ch = sum((t > a) * np.exp(-np.maximum(0, t - a) * 3) * (np.sin(2 * np.pi * f * (t - a)) + .3 * np.sin(4 * np.pi * f * (t - a))) for f, a in ((784, 0), (988, .32), (1175, .64), (784, 1.0))); save('chime', conv(ch, hall(1.8, 8), .35), 64)
 def thump(d, f0, f1, nz): t = tn(d); return np.sin(2 * np.pi * np.cumsum(f1 + (f0 - f1) * np.exp(-t * 30)) / SR) * np.exp(-t * 6 / d) + band(rs.randn(len(t)), 250, 2600) * np.exp(-t * 30) * nz
 save('thud', thump(.32, 170, 55, 1.4)); save('bump', thump(.16, 210, 95, 1.6)); [save(f'step{i}', band(rs.randn(int(.09 * SR)) * np.exp(-tn(.09)[:int(.09 * SR)] * 60), 250 + i * 60, 2400)) for i in range(3)]

@@ -9,7 +9,7 @@ const { getHub } = await import('./lib/hub.js');
 const port = +(process.env.PORT || 3000), dev = process.env.NODE_ENV !== 'production', server = createServer(), spare = createServer();
 const app = next({ dev, port, httpServer: spare }); // Next listens for upgrades on whatever server it is given and would cut our sockets, so give it a spare one
 await app.prepare(); await getHub();
-const page = app.getRequestHandler(), wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+const page = app.getRequestHandler(), wss = new WebSocketServer({ noServer: true, maxPayload: 16384 });
 server.on('request', (q, s) => page(q, s));
 server.on('upgrade', (q, sock, head) => {
   if (new URL(q.url, 'http://x').pathname !== '/api/ws') return spare.emit('upgrade', q, sock, head) || sock.destroy(); // Next's own dev connection: pages stay dead without it (app.getUpgradeHandler() ignores it)

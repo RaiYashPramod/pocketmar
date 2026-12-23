@@ -59,7 +59,7 @@ export class Hub {
         S.hello = true; clearTimeout(late);
         const p = { name: cleanName(m.name), role: m.role === 'police' ? 'police' : 'thief', code: cleanCode(m.code), token: typeof m.token === 'string' && /^[\w-]{8,64}$/.test(m.token) ? m.token : randomUUID() };
         try { if (!await this.place(S, p, typeof m.room === 'string' ? m.room : '')) S.close(4004, 'station full'); } catch (e) { console.error('join failed', e); S.close(1011, 'join failed'); }
-      } else if (m.t === 'i') { if (S.room) S.room.input(S, m); else if (S.relay) S.relay.out.push([S.cid, JSON.stringify(m)]); }
+      } else if (m.t === 'i' || m.t === 'rtc') { if (S.room) S.room.input(S, m); else if (S.relay) S.relay.out.push([S.cid, JSON.stringify(m)]); }
     });
     const gone = () => {
       if (!S.alive) return; S.alive = false; clearTimeout(late); clearInterval(rate);

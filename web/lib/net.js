@@ -2,7 +2,7 @@
 import { SEGS } from './ragdoll.js';
 import { heightAt } from './world.js';
 export const DT = 1 / 60, SNAP = 4; // one snapshot every 4 steps = 15 per second
-export const STATES = ['walk', 'down', 'getup', 'held', 'suspended', 'gone'];
+export const STATES = ['walk', 'down', 'getup', 'held', 'suspended', 'gone', 'cuffed', 'jailed']; // three bits: this is the most that fits
 export const KINDS = ['sari', 'salwar', 'shirt', 'young', 'kurta', 'elder', 'coolie', 'police'];
 export const TRAIN_STATES = ['away', 'arriving', 'stopped', 'leaving'];
 export const SEG_NAMES = SEGS.map(s => s.name);

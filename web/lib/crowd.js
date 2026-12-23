@@ -37,6 +37,13 @@ function patch(mat, uni, colour) {
   };
   mat.customProgramCacheKey = () => 'crowd' + colour; return mat;
 }
+// a line round somebody, drawn over everything: first the body is marked in the stencil, then a slightly fatter copy is painted outside it
+const LINE = `in vec3 aTint; out vec3 vTint; uniform vec2 uRes; uniform float uPush;`;
+const lineMat = (uni, push) => new THREE.ShaderMaterial({ uniforms: { ...uni, uPush: { value: push } }, side: THREE.DoubleSide, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, colorWrite: push > 0,
+  stencilWrite: true, stencilRef: 1, stencilFunc: push ? THREE.NotEqualStencilFunc : THREE.AlwaysStencilFunc, stencilZPass: push ? THREE.KeepStencilOp : THREE.ReplaceStencilOp,
+  vertexShader: PARS + LINE + `void main() {\n${HEAD} vTint = aTint; vec4 p = projectionMatrix * viewMatrix * (gSkin * vec4(position, 1.)); vec2 n = (mat3(viewMatrix) * mat3(gSkin) * normal).xy; p.xy += n / max(length(n), .001) * uPush * 2. / uRes * p.w; gl_Position = p; }`,
+  fragmentShader: `in vec3 vTint; void main() { gl_FragColor = vec4(vTint, 1.); }` });
+export const TINT = { lit: [1, 0.84, 0.08], thief: [1, 0.55, 0.12], police: [0.25, 0.68, 1] };
 const c = new THREE.Color();
 export class Crowd {
   constructor(scene, models, sim) {
@@ -50,6 +57,12 @@ export class Crowd {
       const g = new THREE.InstancedBufferGeometry(), src = models[k][l].geo; g.index = src.index; for (const a in src.attributes) g.setAttribute(a, src.attributes[a]);
       const row = new THREE.InstancedBufferAttribute(new Float32Array(n), 1); row.setUsage(THREE.DynamicDrawUsage); g.setAttribute('aRow', row); g.instanceCount = 0;
       const m = new THREE.Mesh(g, mat); m.customDepthMaterial = dep; m.frustumCulled = false; m.castShadow = m.receiveShadow = true; scene.add(m); this.batches[k + l] = { g, row, n: 0, m };
+    }
+    const res = { value: new THREE.Vector2(1, 1) }; this.res = res.value; this.lines = {}; const mark = lineMat({ ...uni, uRes: res }, 0), line = lineMat({ ...uni, uRes: res }, 2.6);
+    for (const k of KINDS) {
+      const g = new THREE.InstancedBufferGeometry(), src = models[k].lo.geo; g.index = src.index; for (const a in src.attributes) g.setAttribute(a, src.attributes[a]);
+      const row = new THREE.InstancedBufferAttribute(new Float32Array(n), 1), tint = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3); row.setUsage(THREE.DynamicDrawUsage); tint.setUsage(THREE.DynamicDrawUsage); g.setAttribute('aRow', row); g.setAttribute('aTint', tint); g.instanceCount = 0;
+      const ms = [mark, line].map((mt, i) => { const m = new THREE.Mesh(g, mt); m.frustumCulled = false; m.renderOrder = 900 + i; m.visible = false; scene.add(m); return m; }); this.lines[k] = { g, row, tint, ms, n: 0 };
     }
     this.rigs = sim.chars.map((p, i) => (p.role === 'cow' ? null : new Rig(models.kurta.hi, i, this.bones))); this.ver = sim.chars.map(() => -1); this.acc = sim.chars.map(() => 1);
     const inst = (geo, col, cap) => { const m = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: col, roughness: 0.6 }), cap); m.frustumCulled = false; m.castShadow = true; m.count = 0; scene.add(m); return m; };
@@ -80,6 +93,7 @@ export class Crowd {
   }
   update(a, dt, cam, focus, high, lookYaw, hideDeck, hideMe) {
     const { sim, rigs, M, R } = this, me = sim.player; this.frame++; for (const k in this.batches) this.batches[k].n = 0;
+    this.res.set(innerWidth, innerHeight); for (const k in this.lines) this.lines[k].n = 0; const glow = this.glow ||= new Map(); glow.clear(); for (const o of sim.mates || []) glow.set(o.c, TINT[me.role]); const lit = me.lit?.who || me.lit; if (lit) glow.set(lit, TINT.lit);
     let nl = 0, nb = 0, np = 0, nw = 0, posed = 0; cam.getWorldDirection(this.v); const fx = this.v.x, fz = this.v.z, cx = cam.position.x, cz = cam.position.z;
     sim.chars.forEach((p, i) => {
       const g = rigs[i]; if (!g || p.state === 'gone') { if (g) g.last = 'gone'; return; }
@@ -95,12 +109,14 @@ export class Crowd {
       if (p === me && hideMe) return;
       if (!p.rag) this.blob.setMatrixAt(nl++, R.makeTranslation(x, (p.lv ? heightAt(z, p.lv) : 0) + 0.02, z)); // not under someone mid-fall
       const b = this.batches[p.kind + (p === me || d < (high ? 9 : 11) ? 'hi' : 'lo')]; b.row.array[b.n++] = i;
+      const tint = glow.get(p); if (tint) { const l = this.lines[p.kind]; l.tint.array.set(tint, l.n * 3); l.row.array[l.n++] = i; }
       R.makeRotationY(p.yaw).setPosition(x, p.rag ? 0 : p.y, z); this.s.setScalar(1);
       if (g.bag.on) { M.compose(this.v.copy(g.bag.p).multiplyScalar(g.scale), this.q.setFromEuler(this.e.set(0, 0, 0)), this.s); if (p.kind === 'coolie') { M.multiply(this.t ||= new THREE.Matrix4().makeRotationZ(Math.PI / 2)); M.elements[12] += 0.26 * -1; } else M.multiply(this.u ||= new THREE.Matrix4()).multiply((this.w ||= new THREE.Matrix4()).makeRotationX(g.bag.rx)); M.premultiply(R); for (const k of [this.bag, this.strap, this.grip]) k.setMatrixAt(nb, M); this.bag.setColorAt(nb++, c.set(p.look.bagColor)); }
       if (g.phone && d < 25) { M.compose(this.v.set(0.012, -0.05, 0.0).applyQuaternion(g.D.idxbR).add(g.P.idxbR).multiplyScalar(g.scale), g.D.handR, this.s).premultiply(R); this.phone.setMatrixAt(np++, M); }
       if (g.wallet.on && nw < 4) { M.compose(this.v.copy(g.wallet.p).multiplyScalar(g.scale), g.wallet.q, this.s).premultiply(R); this.wallet.setMatrixAt(nw, M); this.cash.setMatrixAt(nw++, M); }
     });
     for (const k in this.batches) { const b = this.batches[k]; b.g.instanceCount = b.n; b.m.visible = b.n > 0; if (b.n) b.row.needsUpdate = true; }
+    for (const k in this.lines) { const l = this.lines[k]; l.g.instanceCount = l.n; for (const m of l.ms) m.visible = l.n > 0; if (l.n) l.row.needsUpdate = l.tint.needsUpdate = true; }
     for (const [m, n] of [[this.blob, nl], [this.bag, nb], [this.strap, nb], [this.grip, nb], [this.phone, np], [this.wallet, nw], [this.cash, nw]]) { m.count = n; m.instanceMatrix.needsUpdate = true; } if (nb) this.bag.instanceColor.needsUpdate = true;
     this.tb.needsUpdate = true; this.posed = posed;
   }

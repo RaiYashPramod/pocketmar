@@ -2,7 +2,7 @@
 // Players, bots and NPCs all move through the same `move()`; bots drive the same `input` a human does.
 import RAPIER from '@dimforge/rapier3d-compat';
 import {
-  W, TRACKS, TRACK_HALF, TRAIN, GATES, GATE_HALF, SPOT, obstacles, blocked, cellOf, cx, cz,
+  W, TRACKS, TRACK_HALF, TRAIN, CELL, GATES, GATE_HALF, SPOT, obstacles, blocked, cellOf, cx, cz,
   nearestFree, flowField, descend, walkLine, segHitsBox, byType, BR, onStair, heightAt,
 } from './world.js';
 
@@ -16,7 +16,7 @@ export const TUNE = {
   thiefStamina: [5, 1, 15], policeStamina: [8, 1, 15],
   accel: [13, 3, 40], sprintGrip: [6, 1, 30],
   staggerSpeed: [2.4, 1, 8], peopleToFall: [3, 1, 8], hitWindow: [1.5, 0.3, 4], stumbleTime: [0.55, 0.1, 1.5], knockForce: [1, 0.2, 3], knockLift: [3.6, 0, 10],
-  bumpSlowdown: [0.74, 0.2, 1],
+  bumpSlowdown: [0.74, 0.2, 1], escortSpeed: [4.2, 1.5, 7],
   skidBrake: [17, 5, 40], skidTime: [0.3, 0.05, 0.8],
   diveSpeed: [10, 5, 18], gravity: [18, 4, 40],
   secondsPerItem: [1.0, 0.3, 3], glanceWarning: [0.55, 0.15, 1.5],
@@ -37,7 +37,10 @@ const R = 0.34, HALF = 0.82; // body radius, body centre height
 // thief with loot who is still moving after GRACE gets marked; one who freezes too stays hidden.
 export const CCTV = { cd: 28, time: 8, every: 2, r: 7, off: 5 }, WHISTLE = { cd: 20, r: 12, grace: 0.9, time: 2.8, heat: 10 };
 // Floor scan: prints of thieves with loot, except the last LATE seconds. Gates: shared by all police, trains stay open.
-export const SCAN = { cd: 18, r: 15, time: 10, keep: 14, late: 2, step: 0.6, max: 160 }, LOCK = { cd: 50, time: 10 }, BUST = 2.2;
+// Getting within NEAR metres of a thief while a scan runs lights them up once, for LIT seconds.
+export const SCAN = { cd: 30, r: 15, time: 12, keep: 14, late: 2, step: 0.6, max: 160, near: 6, lit: 1.2 }, LOCK = { cd: 50, time: 10 };
+// An arrest: BUST seconds of standing caught, then the officer walks the thief to the cell. It counts once they are locked up.
+export const JAIL = { time: 25, crowd: 15, reach: 2.4, break: 5, key: 0.6, reward: 500, walk: 45 }, BUST = 1.6;
 export const newInput = () => ({ mx: 0, mz: 0, sprint: false, act: false, use: false, dive: false, k1: false, k2: false, k3: false, k4: false, tap: false });
 
 export async function createSim(opts = {}) {
@@ -55,7 +58,7 @@ export class Sim {
     this.world = new RAPIER.World({ x: 0, y: -T('gravity'), z: 0 });
     this.world.timestep = DT; this.world.numSolverIterations = 6;
     this.hash = new Map();
-    this.P = { gate: byType('gate'), ticket: byType('ticket'), stall: byType('stall'), wait: byType('wait'), seat: byType('seat'), door: byType('door') };
+    this.P = { gate: byType('gate'), ticket: byType('ticket'), stall: byType('stall'), wait: byType('wait'), seat: byType('seat'), door: byType('door'), cell: byType('cell') };
     this.buildStatic();
     this.trains = TRACKS.map((x, k) => ({
       x, k, state: 'away', t: 6 + k * 19, off: 90,
@@ -98,7 +101,7 @@ export class Sim {
     return c;
   }
   unseat(c) {
-    c.player = false; c.input = newInput(); c.brain = { t: 3 }; c.bust = null;
+    c.player = false; c.input = newInput(); c.brain = { t: 3 }; c.bust = null; if (c.escort) this.unhand(c.escort); if (c.captor) { c.captor.escort = null; c.captor = null; if (c.state === 'cuffed') c.state = 'walk'; }
     if (c.extra) { if (c.state === 'down') this.standUp(c); if (c.heldBy) this.release(c); c.steal = c.check = null; this.bench(c); }
   }
   counts() { const n = r => this.chars.filter(c => c.role === r && c.state !== 'gone').length; return { thief: n('thief'), police: n('police') }; }
@@ -185,7 +188,7 @@ export class Sim {
     Object.assign(c, {
       state: 'walk', t: 0, vx: 0, vz: 0, q: null, hits: [], trip: 0, cross: 0, loot: 0, heat: 0, task: null, steal: null, check: null, heldBy: null, bagValue: 0,
       pace: this.rnd(1.25, 2), bag: c.role === 'npc' && this.rnd() < 0.4, bagId: null, stamina: 1,
-      purse: Array.from({ length: 1 + Math.floor(this.rnd(3)) }, () => this.pick(ITEMS)), glance: null, brain: { t: this.rnd(3, 12) },
+      purse: Array.from({ length: 1 + Math.floor(this.rnd(3)) }, () => this.pick(ITEMS)), glance: null, brain: { t: this.rnd(3, 12) }, bust: null, captor: null, escort: null, key: false, breaking: 0, lit: null,
       skid: 0, press: 0, shoveT: -9, jolt: { x: 0, z: 0 }, grabT: -9,
     });
     this.place(c, p.x + this.rnd(-p.r, p.r), p.z + this.rnd(-p.r, p.r * 0.2));
@@ -411,7 +414,7 @@ export class Sim {
   stealTarget(c) {
     let best = null, bs = 1e9;
     for (const o of this.near(c, 1.6, [])) {
-      if (o.role !== 'npc' || o.state !== 'walk' || !o.purse.length || o.task?.kind === 'sit') continue;
+      if (o.state !== 'walk' || !(o.role === 'npc' ? o.purse.length && o.task?.kind !== 'sit' : o.role === 'police' && c.player && !c.key)) continue; // officers carry a cell key
       const dx = o.x - c.x, dz = o.z - c.z, d = Math.hypot(dx, dz) || 0.01;
       const s = d - (dx * Math.sin(c.yaw) + dz * Math.cos(c.yaw)) / d * 0.6;
       if (s < bs) { bs = s; best = o; }
@@ -434,14 +437,19 @@ export class Sim {
       }
       return;
     }
-    const o = s.o, dx = o.x - c.x, dz = o.z - c.z, d = Math.hypot(dx, dz) || 0.01;
-    if (d > 2 || o.state !== 'walk' || !o.purse.length) { c.steal = null; c.actLock = true; return; }
+    const o = s.o, dx = o.x - c.x, dz = o.z - c.z, d = Math.hypot(dx, dz) || 0.01, cop = o.role === 'police';
+    if (d > 2 || o.state !== 'walk' || !(cop ? !c.key : o.purse.length)) { c.steal = null; c.actLock = true; return; }
     // behind = same side as victim's back
     s.behind = (dx * Math.sin(o.yaw) + dz * Math.cos(o.yaw)) / d > 0.1;
-    s.alert += DT * (s.behind ? 0.07 : 0.75) * (c.speed > 3 ? 3 : 1);
-    s.prog += DT / T('secondsPerItem');
+    s.alert += DT * (cop ? (s.behind ? 0.15 : 1.2) : s.behind ? 0.07 : 0.75) * (c.speed > 3 ? 3 : 1);
+    s.prog += DT / (cop ? 2.5 : T('secondsPerItem'));
     s.next -= DT;
-    if (s.next < 0 && !o.glance) { o.glance = { t: 0 }; this.emit('glance', o, '?'); s.next = this.rnd(1.6, 3.2); }
+    if (s.next < 0 && !o.glance && !cop) { o.glance = { t: 0 }; this.emit('glance', o, '?'); s.next = this.rnd(1.6, 3.2); }
+    if (cop) {
+      if (s.alert >= 1) { c.steal = null; c.actLock = true; c.heat = Math.max(c.heat, 12); this.note(o, 'Someone is reaching for your cell key!', 'bad'); this.note(c, 'The officer felt that. Run!', 'bad'); }
+      else if (s.prog >= 1) { c.steal = null; c.actLock = c.key = true; c.grabT = this.time; this.emit('loot', c, 'Cell key'); }
+      return;
+    }
     if (s.prog >= 1) {
       const it = o.purse.pop();
       s.prog = 0; c.loot += it[1]; c.grabT = this.time;
@@ -462,7 +470,9 @@ export class Sim {
     const v = c.heldBy;
     if (c.bust) { // arrested: stands there for a moment so everybody can see it
       c.x = c.bust.x; c.z = c.bust.z; c.vx = c.vz = c.speed = 0; if (c.bust.by) this.face(c, c.bust.by.x, c.bust.by.z);
-      if ((c.bust.t -= DT) <= 0) this.removeThief(c, 6); return;
+      if ((c.bust.t -= DT) > 0) return;
+      const by = c.bust.by; c.bust = null; if (!by) return this.lockUp(c, null);
+      c.state = 'cuffed'; c.t = JAIL.walk; c.free = 0; return;
     }
     c.t -= DT; c.vx = c.vz = 0; c.free -= 0.22 * DT;
     if (!v || v.state !== 'walk') { this.release(c); c.state = 'walk'; return; }
@@ -475,14 +485,46 @@ export class Sim {
     } else if (c.t < 0) this.caught(c, null, 'crowd');
   }
   caught(t, by, how) {
-    if (t.bust) return; this.release(t);
-    this.stats.arrests++; this.stats.recovered += t.loot;
+    if (t.bust || by?.escort) return; this.release(t); if (t.state === 'down') this.standUp(t);
     this.emit('caught', t, by ? 'PAKDA GAYA!' : 'PUBLIC NE PAKDA!'); Object.assign(this.events[this.events.length - 1], { loot: t.loot, how, by: by?.id });
-    if (by) this.events.push({ type: 'arrest', id: by.id, x: by.x, y: 0, z: by.z, who: t.id, loot: t.loot });
-    if (by) { by.trust = Math.min(100, by.trust + 15); by.arrests = (by.arrests || 0) + 1; by.brain.target = null; }
+    if (by) { by.escort = t; t.captor = by; by.brain.target = null; by.check = by.steal = null; }
     t.result = { caught: true, loot: t.loot, how, by: by?.id };
-    if (t.state === 'down') return this.removeThief(t, 8);
-    t.steal = null; t.loot = t.heat = 0; t.state = 'held'; t.bust = { t: BUST, by, x: t.x, z: t.z };
+    t.steal = null; t.heat = t.breaking = 0; t.state = 'held'; t.bust = { t: BUST, by, x: t.x, z: t.z };
+  }
+  // ---------- arrest, walk to the station, jail ----------
+  cuffed(c) { // walks beside the officer; anything that stops the officer sets them free
+    const p = c.captor; c.t -= DT; c.free = Math.max(0, (c.free || 0) - 0.1 * DT);
+    if (!p || p.state !== 'walk' || p.escort !== c || c.t < 0) return this.unhand(c);
+    if (c.input.dive && !(c.tug > this.time)) { c.tug = this.time + 0.1; c.free += 0.02; } // slow, so it only pays on a long walk
+    if (c.free >= 1) { p.trip = p.tripT = 0.9; p.vx = p.vz = 0; return this.unhand(c); }
+    const s = Math.sin(p.yaw), k = Math.cos(p.yaw), x = p.x + k * 0.62 - s * 0.15, z = p.z - s * 0.62 - k * 0.15, dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz);
+    if (d > 3 || c.lv !== p.lv) { c.x = c.px = p.x; c.z = c.pz = p.z; c.lv = p.lv; c.vx = c.vz = c.speed = 0; return; }
+    const v = Math.min(7, d * 9); c.vx = d > 0.02 ? dx / d * v : 0; c.vz = d > 0.02 ? dz / d * v : 0; c.x += c.vx * DT; c.z += c.vz * DT; c.speed = v; this.turn(c, p.yaw, 9);
+  }
+  unhand(c) { // slipped away, or the officer went down
+    const p = c.captor; if (p) { p.escort = null; this.note(p, 'Your prisoner got away!', 'bad'); }
+    Object.assign(c, { captor: null, bust: null, state: 'walk', result: null, heat: 10, stamina: 1, winded: false, ignore: 0.5, free: 0 });
+    this.emit('freed', c, 'CHHOOT GAYA!');
+  }
+  lockUp(t, by) {
+    this.stats.arrests++; this.stats.recovered += t.loot; if (t.result) t.result.loot = t.loot;
+    this.emit('jailed', t, 'ANDAR!'); Object.assign(this.events[this.events.length - 1], { loot: t.loot, by: by?.id });
+    if (by) { by.escort = null; by.trust = Math.min(100, by.trust + 15); by.arrests = (by.arrests || 0) + 1; this.events.push({ type: 'arrest', id: by.id, x: by.x, y: 0, z: by.z, who: t.id, loot: t.loot }); }
+    const used = new Set(this.inmates().map(c => c.slot)); let i = 0; while (used.has(i)) i++; const s = CELL.slot(i);
+    Object.assign(t, { slot: i, state: 'jailed', t: by ? JAIL.time : JAIL.crowd, captor: null, loot: 0, heat: 0, bag: false, key: false, x: s.x, z: s.z, px: s.x, pz: s.z, vx: 0, vz: 0, speed: 0, lv: 0, y: 0, hop: 0, yaw: Math.PI });
+    if (t.player && this.rnd() < 0.6) { const h = this.chars.find(o => o.role === 'thief' && !o.player && o.state === 'walk' && !o.heat && !o.loot); if (h) h.brain.rescue = true; } // a friendly bot may come for a real player
+  }
+  inmates() { return this.chars.filter(c => c.state === 'jailed'); }
+  jailed(c) { if ((c.t -= DT) < 0) { c.result = { ...c.result, served: true }; this.removeThief(c, 6); } }
+  doBreak(c) { // hold the steal key at the cell door. Loud, unless a stolen key does it
+    if (!c.input.act || c.actLock || c.steal || c.lv || Math.hypot(CELL.x - c.x, CELL.z - c.z) > JAIL.reach) { c.breaking = 0; return false; }
+    const list = this.inmates(); if (!list.length) { c.breaking = 0; return false; }
+    if (!c.key) { c.heat = Math.max(c.heat, 6); if (!(this.alarm > this.time)) { this.alarm = this.time + 8; this.emit('alarm', CELL, 'JAILBREAK at the police station'); this.commotion(CELL.x, CELL.z, 'Jailbreak'); } }
+    c.breaking += DT / (c.key ? JAIL.key : JAIL.break); this.face(c, CELL.x, CELL.z + 3);
+    if (c.breaking < 1) return true;
+    for (const o of list) { this.place(o, CELL.x + this.rnd(-1.5, 1.5), CELL.z - this.rnd(0.2, 1)); Object.assign(o, { state: 'walk', heat: 8, stamina: 1, winded: false, result: null, brain: { t: 5, panic: 6 } }); this.emit('freed', o, 'AZAAD!'); this.note(o, 'You are free. Run!', 'good'); }
+    const sum = JAIL.reward * list.length; c.banked = (c.banked || 0) + sum; this.stats.escaped += sum; this.note(c, `${list.length} freed, ₹${sum} reward`, 'good');
+    this.events.push({ type: 'breakout', id: c.id, x: CELL.x, y: 0, z: CELL.z, quiet: !!c.key, n: list.length }); c.key = false; c.breaking = 0; c.actLock = true; return true;
   }
   escape(t, how) {
     this.stats.escaped += t.loot; t.banked = (t.banked || 0) + t.loot;
@@ -492,7 +534,7 @@ export class Sim {
   }
   removeThief(t, wait) {
     if (t.state === 'down') this.standUp(t);
-    t.steal = t.bust = null; t.bag = false; t.loot = 0; t.heat = 0;
+    t.steal = t.bust = null; t.bag = t.key = false; t.breaking = 0; t.loot = 0; t.heat = 0;
     this.leave(t); t.t = t.player ? (t.result?.caught ? 3 : 4) : wait;
   }
   useThief(c) { // context action. returns label for HUD, performs when `go`
@@ -573,7 +615,7 @@ export class Sim {
     if (c.cctv && c.cctv.to < now) c.cctv = null;
     if (c.cctv && c.cctv.next <= now) {
       const v = c.cctv; v.next = now + CCTV.every; v.spots = [];
-      for (const o of this.chars) if (o.role === 'thief' && o.loot && o.state !== 'gone') {
+      for (const o of this.chars) if (o.role === 'thief' && o.loot && o.state !== 'gone' && o.state !== 'cuffed' && !o.bust) {
         // the offset stays the same for one use, otherwise averaging a few readings would give the exact spot
         let f = v.off.get(o); if (!f) { const a = this.rnd(Math.PI * 2), d = CCTV.off * Math.sqrt(this.rnd()); v.off.set(o, f = [Math.sin(a) * d, Math.cos(a) * d]); }
         v.spots.push({ x: o.x + f[0], y: heightAt(o.z, o.lv), z: o.z + f[1] });
@@ -583,9 +625,12 @@ export class Sim {
     if (i.k3 && !(c.cd.scan > now)) {
       c.cd.scan = now + SCAN.cd; const list = [];
       for (const o of this.chars) if (o.role === 'thief' && o.trail) for (const p of o.trail) { const age = now - p.t; if (age >= SCAN.late && age < SCAN.keep && p.lv === c.lv && Math.hypot(p.x - c.x, p.z - c.z) < SCAN.r) list.push({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, age }); }
-      list.sort((a, b) => a.age - b.age); c.prints = { at: now, to: now + SCAN.time, x: c.x, y: c.y, z: c.z, list: list.slice(0, SCAN.max) };
+      list.sort((a, b) => a.age - b.age); c.prints = { at: now, to: now + SCAN.time, x: c.x, y: c.y, z: c.z, list: list.slice(0, SCAN.max), seen: new Set() };
+      for (const o of this.chars) if (o.role === 'thief' && o.loot && o.state === 'walk' && o.lv === c.lv && Math.hypot(o.x - c.x, o.z - c.z) < SCAN.r) this.note(o, 'Police are scanning the floor near you', 'bad');
     }
     if (c.prints && c.prints.to < now) c.prints = null;
+    if (c.lit && c.lit.to < now) c.lit = null;
+    if (c.prints && !c.lit) for (const o of this.near(c, SCAN.near, [])) if (o.role === 'thief' && o.loot && o.state === 'walk' && !c.prints.seen.has(o) && this.sees(c, o)) { c.prints.seen.add(o); c.lit = { who: o, to: now + SCAN.lit }; this.note(c, 'That is the thief!', 'good'); break; }
     if (i.k4 && !(c.cd.gates > now)) {
       this.gatesShut = now + LOCK.time; this.gatesReady = now + LOCK.cd; for (const o of this.chars) if (o.role === 'police') (o.cd ||= {}).gates = this.gatesReady;
       this.emit('gates', c, 'Police have locked the gates');
@@ -630,6 +675,7 @@ export class Sim {
   pace(c) { // where the keys want to go and how fast; also used by the browser to predict its own player
     const i = c.input, thief = c.role === 'thief', l = Math.hypot(i.mx, i.mz), dx = l ? i.mx / l : 0, dz = l ? i.mz / l : 0;
     if (c.winded && c.stamina > 0.3) c.winded = false;
+    if (c.escort) { c.running = false; c.stamina = Math.min(1, c.stamina + DT / 6); return [dx, dz, c.escort === 2 || c.escort.bust ? 0 : T('escortSpeed'), l]; } // walking a prisoner to the cell
     const run = i.sprint && l > 0 && !c.winded;
     c.stamina += run ? -DT / T(thief ? 'thiefStamina' : 'policeStamina') : DT / 6;
     c.stamina = Math.max(0, Math.min(1, c.stamina));
@@ -644,7 +690,7 @@ export class Sim {
     if (c.dive > 0) return this.doDive(c);
     let [dx, dz, sp, l] = this.pace(c);
     if (thief) {
-      this.doSteal(c);
+      if (this.doBreak(c)) dx = dz = 0; else this.doSteal(c);
       if (c.state !== 'walk') return;
       if (c.steal) { // auto-shadow the mark unless steering
         const o = c.steal.o;
@@ -661,9 +707,8 @@ export class Sim {
       for (const it of this.loose) if (Math.abs((it.y || 0) - c.y) < 1 && Math.hypot(it.x - c.x, it.z - c.z) < 0.9) { it.t = 0; c.loot += it.val; this.emit('loot', c, `${it.name} ₹${it.val}`); }
     } else {
       this.policePowers(c);
-      this.doCheck(c);
-      if (c.check) sp *= 0.6;
-      if (c.press > this.time) this.startDive(c);
+      if (c.escort) { if (!c.escort.bust && !c.lv && Math.hypot(CELL.x - c.x, CELL.z - c.z) < JAIL.reach) this.lockUp(c.escort, c); }
+      else { this.doCheck(c); if (c.check) sp *= 0.6; if (c.press > this.time) this.startDive(c); }
     }
     if (!c.player) [dx, dz] = this.avoid(c, dx, dz);
     this.move(c, dx, dz, sp);
@@ -686,6 +731,7 @@ export class Sim {
     const b = c.brain, i = c.input;
     i.act = i.use = i.dive = i.k1 = false;
     if (c.state === 'held') { i.dive = this.rnd() < 0.085; return; }
+    if (c.state !== 'walk') return;
     if (c.whistled > this.time && b.still && !c.heat) return this.go(c, [0, 0], false);
     const cop = this.chars.find(o => o.role === 'police' && o.state === 'walk' && Math.hypot(o.x - c.x, o.z - c.z) < 9 && (c.heat || o.check?.o === c));
     if (cop && !b.panic) { b.panic = 5; c.heat = Math.max(c.heat, 4); }
@@ -699,6 +745,7 @@ export class Sim {
       if (cop && Math.hypot(cop.x - c.x, cop.z - c.z) < 4) { i.k1 = true; i.dive = this.rnd() < 0.05; }
       return this.go(c, this.navTo(c, b.exit), true);
     }
+    if (b.rescue) { if (!this.inmates().length) b.rescue = false; else { const near = Math.hypot(CELL.x - c.x, CELL.z - c.z) < 1.4; i.act = near; c.actLock &&= near; return this.go(c, near ? [0, 0] : this.navTo(c, this.P.cell[0]), false); } }
     b.greed ||= this.rnd(2500, 7000);
     if (c.loot > b.greed) { b.exit ||= this.pick(this.P.gate); return this.go(c, this.navTo(c, b.exit), false); }
     b.exit = null; b.t -= DT;
@@ -719,12 +766,13 @@ export class Sim {
   policeBot(c) {
     const b = c.brain, i = c.input;
     i.use = i.dive = false;
+    if (c.escort) return this.go(c, c.escort.bust ? [0, 0] : this.navTo(c, this.P.cell[0]), false);
     b.scan = (b.scan || 0) - DT;
     if (b.scan < 0) {
       b.scan = 0.3;
       let best = null, bd = 1e9;
       for (const o of this.chars) {
-        if (o.state === 'gone' || (o.role !== 'thief' && o.role !== 'npc')) continue;
+        if (o.state === 'gone' || o.state === 'cuffed' || o.state === 'jailed' || o.bust || (o.role !== 'thief' && o.role !== 'npc')) continue;
         const d = Math.hypot(o.x - c.x, o.z - c.z);
         if (d > 20) continue;
         const guilty = o.role === 'thief' && (o.heat > 0 || (o.steal && d < 7));
@@ -736,7 +784,7 @@ export class Sim {
     if (b.target) {
       const o = b.target, d = Math.hypot(o.x - c.x, o.z - c.z);
       b.lost -= DT;
-      if (b.lost < 0 || o.state === 'gone') { b.target = null; return; }
+      if (b.lost < 0 || ['gone', 'cuffed', 'jailed'].includes(o.state) || o.bust) { b.target = null; return; }
       if (o.role === 'npc' && d < 3) { b.target = null; this.emit('wrong', c, 'Sorry ji...'); return; }
       if (d < 2.4 && o.state !== 'down' && c.speed > 3 && Math.cos(c.yaw - Math.atan2(o.x - c.x, o.z - c.z)) > 0.9) i.dive = this.rnd() < 0.06;
       if (d < 1.8) i.use = true;
@@ -770,7 +818,7 @@ export class Sim {
         continue;
       }
       for (const o of this.near(c, c.r + 0.8, list).slice()) {
-        if (o.id <= c.id || o.state === 'down' || c.state === 'down') continue;
+        if (o.id <= c.id || o.state === 'down' || c.state === 'down' || c.state === 'cuffed' || o.state === 'cuffed' || c.state === 'jailed' || o.state === 'jailed') continue;
         const dx = o.x - c.x, dz = o.z - c.z, d = Math.hypot(dx, dz) || 0.01, over = c.r + o.r - d;
         if (over <= 0) continue;
         const nx = dx / d, nz = dz / d;
@@ -780,7 +828,7 @@ export class Sim {
         const kf = over * heavyF, ks = over * (1 - heavyF), sg = fast === c ? -1 : 1;
         fast.x += nx * kf * sg; fast.z += nz * kf * sg;
         slow.x -= nx * ks * sg; slow.z -= nz * ks * sg;
-        if (rel < T('staggerSpeed') || fast.dive > 0 || slow.ignore > 0 || fast.ignore > 0) continue;
+        if (rel < T('staggerSpeed') || fast.dive > 0 || fast.escort || slow.ignore > 0 || fast.ignore > 0) continue;
         const dirx = fast.vx / fast.speed, dirz = fast.vz / fast.speed;
         if (slow.role === 'cow') { this.knock(fast, -dirx * 4, -dirz * 4); continue; }
         if (fast.role === 'cow') { if (fast.speed > 3) this.knock(slow, dirx * 6, dirz * 6, { by: fast }); continue; }
@@ -859,6 +907,8 @@ export class Sim {
       if (c.state === 'down') continue;
       if (!c.player) { if (c.role === 'thief') this.thiefBot(c); else if (c.role === 'police') this.policeBot(c); }
       if (c.state === 'held') { this.held(c); }
+      else if (c.state === 'cuffed') this.cuffed(c);
+      else if (c.state === 'jailed') this.jailed(c);
       else if (c.role === 'npc') this.npc(c);
       else if (c.role === 'cow') this.cowThink(c);
       else this.agent(c);
@@ -866,8 +916,8 @@ export class Sim {
     }
     this.stepWhistles();
     this.contacts();
-    for (const c of this.chars) if (c.state === 'walk' || c.state === 'held' || c.state === 'getup') {
-      this.walls(c);
+    for (const c of this.chars) if (c.state === 'walk' || c.state === 'held' || c.state === 'getup' || c.state === 'cuffed' || c.state === 'jailed') {
+      if (c.state !== 'jailed') this.walls(c);
       if (c.state !== 'down') c.y = heightAt(c.z, c.lv) + (c.hop || 0);
       if (c.state !== 'down') c.body.setNextKinematicTranslation({ x: c.x, y: HALF + c.y, z: c.z });
     }
@@ -884,9 +934,9 @@ export class Sim {
   stepTrains() {
     for (const t of this.trains) {
       t.t -= DT;
-      if (t.state === 'away') { t.off = 90; const S = SERVICES[t.svc]; if (t.t < 9 && !t.told) { t.told = true; this.announce('arr', t.svc, t.k + 1, `${S.no} ${S.name} to ${S.to} arriving on platform ${t.k + 1}`); } if (t.t < 0) { t.state = 'arriving'; t.t = 5; this.emit('horn', { x: t.x, z: -40 }); this.rush(t.k); } }
+      if (t.state === 'away') { t.off = 90; const S = SERVICES[t.svc]; if (t.t < 9 && !t.told) { t.told = true; this.announce('arr', t.svc, t.k + 1, `${S.no} ${S.name} to ${S.to} arriving on platform ${t.k + 1}`); } if (t.t < 0) { t.state = 'arriving'; t.t = 5; this.rush(t.k); } }
       else if (t.state === 'arriving') { t.off = 90 * Math.max(0, t.t / 5) ** 2; if (t.t < 0) { t.state = 'stopped'; t.t = 22; } }
-      else if (t.state === 'stopped') { t.off = 0; if (t.t < 8 && t.told) { t.told = false; const S = SERVICES[t.svc]; this.announce('dep', t.svc, t.k + 1, `${S.no} ${S.name} departing from platform ${t.k + 1}`); } if (t.t < 0) { t.state = 'leaving'; t.t = 6; this.emit('horn', { x: t.x, z: -14 }); } }
+      else if (t.state === 'stopped') { t.off = 0; if (t.t < 8 && t.told) { t.told = false; const S = SERVICES[t.svc]; this.announce('dep', t.svc, t.k + 1, `${S.no} ${S.name} departing from platform ${t.k + 1}`); } if (t.t < 0) { t.state = 'leaving'; t.t = 6; } }
       else { t.off = 90 * (1 - Math.max(0, t.t / 6)) ** 2; if (t.t < 0) { t.state = 'away'; t.t = this.rnd(35, 60); t.svc = this.nextSvc++ % SERVICES.length; t.late = this.rnd() < 0.3 ? 5 * (1 + Math.floor(this.rnd(4))) : 0; } }
       t.body.setNextKinematicTranslation({ x: t.x, y: 1.2, z: -38 - t.off });
     }
