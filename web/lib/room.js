@@ -1,5 +1,5 @@
 // One match, run on the server. Clients are anything with send(): a local socket or a player on another machine.
-import { createSim, DT } from './sim.js';
+import { createSim, DT, EMOTES } from './sim.js';
 import { Encoder, SNAP, KINDS } from './net.js';
 export const MATCH = 240, RESULTS = 8, MAX_PLAYERS = 16, HOLD_SEAT = 30, EMPTY = 15, HEAR = 14;
 const r2 = v => Math.round(v * 100) / 100, r3 = v => Math.round(v * 1000) / 1000;
@@ -51,9 +51,9 @@ export class Room {
     if (to && to !== s && d && ['offer', 'answer'].includes(d.type) && typeof d.sdp === 'string' && d.sdp.length < 12000) to.client.send(JSON.stringify({ t: 'rtc', from: s.voice, name: s.name, d: { type: d.type, sdp: d.sdp } }));
   }
   sendVoice() { const on = [...this.clients.values()].filter(s => s.voice); for (const s of on) s.client.send(JSON.stringify({ t: 'voice', me: s.voice, list: on.filter(o => o !== s).map(o => [o.voice, o.name]) })); }
-  heard(s) { // people talking near this player, and where the sound comes from
+  heard(s) { // everybody with voice on within earshot, whichever side they are on: where the sound comes from, and whether they are speaking right now
     if (!s.voice) return; const c = s.c, l = []; if (c.state === 'gone') return;
-    for (const o of this.clients.values()) if (o !== s && o.voice && o.talk && o.c.state !== 'gone' && Math.hypot(o.c.x - c.x, o.c.z - c.z, (o.c.lv - c.lv) * 5) < HEAR) l.push([o.voice, r2(o.c.x), r2(o.c.z), r2(o.c.y)]);
+    for (const o of this.clients.values()) if (o !== s && o.voice && o.c.state !== 'gone' && Math.hypot(o.c.x - c.x, o.c.z - c.z, (o.c.lv - c.lv) * 5) < HEAR) l.push([o.voice, r2(o.c.x), r2(o.c.z), r2(o.c.y), o.talk ? 1 : 0]);
     return l.length ? l : undefined;
   }
   input(client, m) {
@@ -62,6 +62,7 @@ export class Room {
     if (!Number.isInteger(m.s) || m.s <= s.ack) return;
     s.talk = !!(k & 512); s.ack = m.s; s.age = 0; i.mx = num(m.x); i.mz = num(m.z); i.sprint = !!(k & 1); i.act = !!(k & 2); if (k & 4 && !i.use) i.tap = true; i.use = !!(k & 4);
     if (k & 8) i.dive = true; if (k & 16) i.k1 = true; if (k & 32) i.k2 = true; if (k & 128) i.k3 = true; if (k & 256) i.k4 = true; if (k & 64 && s.c.state === 'walk') s.c.idle = ((s.c.idle || 0) + 1) % 5;
+    if (Number.isInteger(m.e) && m.e >= 1 && m.e <= EMOTES.length) i.emote = m.e; if (k & 8 && Number.isFinite(m.q)) i.ring = ((m.q % 360) + 360) % 360;
   }
   pump() {
     const now = performance.now(); this.acc = Math.min(this.acc + (now - this.last) / 1000, 0.25); this.last = now; // a stall slows the match rather than exploding it
@@ -87,7 +88,7 @@ export class Room {
     for (const e of sim.events) {
       if (e.type === 'over') continue;
       const out = { ...e, x: r2(e.x), y: r2(e.y || 0), z: r2(e.z), v: undefined, id: e.id === undefined ? undefined : net[e.id] };
-      if (e.type === 'caught') { out.by = this.nameOf(e.by); out.who = this.nameOf(e.id); } if (['escape', 'jailed', 'freed', 'breakout'].includes(e.type)) out.who = this.nameOf(e.id); if (e.type === 'jailed') out.by = this.nameOf(e.by); if (e.type === 'breakout') out.id = undefined; if (e.type === 'arrest') out.who = this.nameOf(e.who);
+      if (e.type === 'caught') { out.cop = net[e.by]; out.by = this.nameOf(e.by); out.who = this.nameOf(e.id); } if (['escape', 'jailed', 'freed', 'breakout'].includes(e.type)) out.who = this.nameOf(e.id); if (e.type === 'jailed') out.by = this.nameOf(e.by); if (e.type === 'breakout') out.id = undefined; if (e.type === 'arrest') out.who = this.nameOf(e.who);
       // a theft is known only to the thief; the warning twitch only to whoever is robbing that person
       if (['loot', 'arrest', 'note'].includes(e.type)) { const s = [...this.seats.values()].find(s => s.c.id === e.id); if (s) (mine.get(s) || mine.set(s, []).get(s)).push(out); }
       else if (e.type === 'glance') { for (const s of this.seats.values()) if (s.c.steal?.o.id === e.id) (mine.get(s) || mine.set(s, []).get(s)).push(out); }
@@ -108,7 +109,7 @@ export class Room {
     const walk = c.state === 'walk', tgt = walk && c.role === 'thief' && !c.steal ? sim.stealTarget(c) : null;
     let fp; if (c.prints && s.prints !== c.prints) { s.prints = c.prints; const p = c.prints; fp = [r2(p.at), r2(p.to), r2(p.x), r2(p.y), r2(p.z), p.list.map(q => [r2(q.x), r2(q.y), r2(q.z), r2(q.yaw), r2(q.age)])]; } // once per scan, it can be long
     return { t: 'me', fp, vo: this.heard(s), tick: this.tick, a: s.ack, g: s.age, x: r3(c.x), z: r3(c.z), yaw: r3(c.yaw), lv: c.lv, vx: r3(c.vx), vz: r3(c.vz), s: c.state, w: r2(c.t === Infinity ? 0 : c.t), dv: r2(c.dive || 0), tp: r2(c.trip || 0), sk: r2(c.skid || 0),
-      st: r3(c.stamina), wd: c.winded ? 1 : 0, loot: c.loot, bk: c.banked || 0, h: r2(c.heat), tr: c.trust, ar: c.arrests || 0, fr: r2(c.free || 0), cd, u: c.useLabel && walk ? c.useLabel : null, bag: c.bag ? 1 : 0,
+      st: r3(c.stamina), wd: c.winded ? 1 : 0, loot: c.loot, bk: c.banked || 0, h: r2(c.heat), tr: c.trust, ar: c.arrests || 0, bb: c.bribes || undefined, bo: c.state === 'cuffed' && c.loot > 1 && !c.bribed ? 1 : undefined, rg: c.state === 'cuffed' && c.ring ? [r3(c.ring.t0), c.ring.at, c.ring.w, c.ring.sp, c.ring.hits, r2(c.ring.lock)] : undefined, fr: r2(c.free || 0), cd, u: c.useLabel && walk ? c.useLabel : null, bag: c.bag ? 1 : 0,
       ste: c.steal ? [net[c.steal.o.id], r2(c.steal.prog), r2(c.steal.alert), c.steal.behind ? 1 : 0] : null, chk: c.check ? [net[c.check.o.id], r2(c.check.prog)] : null,
       tgt: tgt ? net[tgt.id] : null, nb: walk && c.role === 'thief' && !c.bag && sim.bagNear(c) ? 1 : 0, es: c.escort ? [net[c.escort.id], c.escort.bust ? 1 : 0] : undefined, brk: c.breaking ? r2(c.breaking) : undefined, key: c.key ? 1 : undefined, lit: c.lit ? net[c.lit.who.id] : undefined,
       res: (c.state === 'gone' || c.state === 'cuffed' || c.state === 'jailed' || c.bust) && c.result ? { ...c.result, by: this.nameOf(c.result.by) } : null, bu: c.bust ? r2(c.bust.t) : undefined, mk: sim.marks(c).map(o => net[o.id]), ev,
@@ -127,7 +128,7 @@ export class Room {
   }
   finish() {
     if (this.over) return; this.over = true; clearInterval(this.timer);
-    const board = [...this.seats.values()].map(s => [s.name, s.c.role, s.c.role === 'thief' ? s.c.banked || 0 : s.c.arrests || 0]).sort((a, b) => b[2] - a[2]);
+    const board = [...this.seats.values()].map(s => [s.name, s.c.role, s.c.role === 'thief' ? s.c.banked || 0 : s.c.arrests || 0, s.c.bribes || 0]).sort((a, b) => b[2] - a[2]);
     this.broadcast(JSON.stringify({ t: 'over', stats: this.sim.stats, board })); this.flush?.(); this.onOver?.();
     setTimeout(() => { for (const c of [...this.clients.keys()]) c.close(4000, 'match over'); this.flush?.(); this.sim.world.free(); this._end(); }, this.clients.size ? RESULTS * 1000 : 0);
   }

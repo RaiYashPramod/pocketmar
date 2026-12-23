@@ -70,6 +70,7 @@ export class Crowd {
     this.bag = inst(box(0.17, 0.38, 0.54, -0.26), 0xffffff, n); this.bag.setColorAt(0, c.set(0xffffff)); this.strap = inst(box(0.18, 0.045, 0.55, -0.26), 0x2a2220, n); this.grip = inst(box(0.03, 0.03, 0.18, -0.03), 0x1c1816, n);
     this.phone = inst(new THREE.BoxGeometry(0.012, 0.13, 0.065), 0x15171a, n); this.phone.castShadow = false;
     this.wallet = inst(new THREE.BoxGeometry(0.12, 0.024, 0.09), 0x5e341e, 4); this.cash = inst(new THREE.BoxGeometry(0.1, 0.012, 0.105), 0x8fbf82, 4);
+    this.cuff = inst(new THREE.TorusGeometry(0.041, 0.0095, 6, 14), 0xdfe5ea, 24); this.cuff.material.metalness = 0.3; this.cuff.material.roughness = 0.35;
     // soft contact shadow, so feet sit on the floor even in the shade
     const cv = document.createElement('canvas'); cv.width = cv.height = 64; const x = cv.getContext('2d'), gr = x.createRadialGradient(32, 32, 2, 32, 32, 32); gr.addColorStop(0, 'rgba(0,0,0,.62)'); gr.addColorStop(0.45, 'rgba(0,0,0,.3)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
     this.blob = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.15, 1.15).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), n); this.blob.frustumCulled = false; this.blob.renderOrder = 1; scene.add(this.blob);
@@ -94,7 +95,7 @@ export class Crowd {
   update(a, dt, cam, focus, high, lookYaw, hideDeck, hideMe) {
     const { sim, rigs, M, R } = this, me = sim.player; this.frame++; for (const k in this.batches) this.batches[k].n = 0;
     this.res.set(innerWidth, innerHeight); for (const k in this.lines) this.lines[k].n = 0; const glow = this.glow ||= new Map(); glow.clear(); for (const o of sim.mates || []) glow.set(o.c, TINT[me.role]); const lit = me.lit?.who || me.lit; if (lit) glow.set(lit, TINT.lit);
-    let nl = 0, nb = 0, np = 0, nw = 0, posed = 0; cam.getWorldDirection(this.v); const fx = this.v.x, fz = this.v.z, cx = cam.position.x, cz = cam.position.z;
+    let nl = 0, nb = 0, np = 0, nw = 0, nc = 0, posed = 0; cam.getWorldDirection(this.v); const fx = this.v.x, fz = this.v.z, cx = cam.position.x, cz = cam.position.z;
     sim.chars.forEach((p, i) => {
       const g = rigs[i]; if (!g || p.state === 'gone') { if (g) g.last = 'gone'; return; }
       let x = p.px + (p.x - p.px) * a, z = p.pz + (p.z - p.pz) * a; if (p === me && sim.ex !== undefined) { x += sim.ex; z += sim.ez; } g.x = x; g.z = z;
@@ -113,11 +114,12 @@ export class Crowd {
       R.makeRotationY(p.yaw).setPosition(x, p.rag ? 0 : p.y, z); this.s.setScalar(1);
       if (g.bag.on) { M.compose(this.v.copy(g.bag.p).multiplyScalar(g.scale), this.q.setFromEuler(this.e.set(0, 0, 0)), this.s); if (p.kind === 'coolie') { M.multiply(this.t ||= new THREE.Matrix4().makeRotationZ(Math.PI / 2)); M.elements[12] += 0.26 * -1; } else M.multiply(this.u ||= new THREE.Matrix4()).multiply((this.w ||= new THREE.Matrix4()).makeRotationX(g.bag.rx)); M.premultiply(R); for (const k of [this.bag, this.strap, this.grip]) k.setMatrixAt(nb, M); this.bag.setColorAt(nb++, c.set(p.look.bagColor)); }
       if (g.phone && d < 25) { M.compose(this.v.set(0.012, -0.05, 0.0).applyQuaternion(g.D.idxbR).add(g.P.idxbR).multiplyScalar(g.scale), g.D.handR, this.s).premultiply(R); this.phone.setMatrixAt(np++, M); }
+      if (g.cuffs.on && nc < 23) for (const k of [0, 1]) { M.compose(this.v.copy(g.cuffs.p[k]).multiplyScalar(g.scale), g.cuffs.q[k], this.s).premultiply(R); this.cuff.setMatrixAt(nc++, M); }
       if (g.wallet.on && nw < 4) { M.compose(this.v.copy(g.wallet.p).multiplyScalar(g.scale), g.wallet.q, this.s).premultiply(R); this.wallet.setMatrixAt(nw, M); this.cash.setMatrixAt(nw++, M); }
     });
     for (const k in this.batches) { const b = this.batches[k]; b.g.instanceCount = b.n; b.m.visible = b.n > 0; if (b.n) b.row.needsUpdate = true; }
     for (const k in this.lines) { const l = this.lines[k]; l.g.instanceCount = l.n; for (const m of l.ms) m.visible = l.n > 0; if (l.n) l.row.needsUpdate = l.tint.needsUpdate = true; }
-    for (const [m, n] of [[this.blob, nl], [this.bag, nb], [this.strap, nb], [this.grip, nb], [this.phone, np], [this.wallet, nw], [this.cash, nw]]) { m.count = n; m.instanceMatrix.needsUpdate = true; } if (nb) this.bag.instanceColor.needsUpdate = true;
+    for (const [m, n] of [[this.blob, nl], [this.bag, nb], [this.strap, nb], [this.grip, nb], [this.phone, np], [this.wallet, nw], [this.cash, nw], [this.cuff, nc]]) { m.count = n; m.instanceMatrix.needsUpdate = true; } if (nb) this.bag.instanceColor.needsUpdate = true;
     this.tb.needsUpdate = true; this.posed = posed;
   }
   shift(i, g, x, z, p) { // between poses just slide the body so motion stays smooth

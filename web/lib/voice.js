@@ -1,14 +1,15 @@
 // Voice for people standing near each other, private games only and only for those who switched it on.
 // Sound goes straight from browser to browser; the match server passes the call setup along and says who is talking near you.
-import { voiceOut } from './audio.js';
+import { voiceOut, meter } from './audio.js';
 export const REACH = 14; // metres
+const LOUD = 0.018, HANG = 0.45; // microphone level that counts as speaking, and how long the dots stay after it drops
 const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }]; // finds a way through home routers; there is no relay for networks that block direct calls
 const gathered = pc => new Promise(ok => { const t = setTimeout(ok, 1500), f = () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); ok(); } }; pc.addEventListener('icegatheringstatechange', f); f(); });
 
 /** note(text, tone) shows a line to the player. */
 export async function createVoice(note) {
-  let mic = null, track = null, shut = false, me = 0, send = () => {}, talking = false, muted = false; const peers = new Map(), told = new Set();
-  try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); track = mic.getAudioTracks()[0]; track.enabled = false; }
+  let mic = null, track = null, shut = false, me = 0, send = () => {}, talking = false, muted = false, off = false, ear = null, until = 0; const peers = new Map(), told = new Set();
+  try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); track = mic.getAudioTracks()[0]; ear = meter(mic); } // the microphone stays open: whoever is near hears you
   catch { note('No microphone. You can hear others but not talk', 'bad'); }
   const drop = id => { const p = peers.get(id); if (!p) return; peers.delete(id); p.out?.stop(); p.pc.close(); };
   const peer = (id, name, first) => {
@@ -20,10 +21,11 @@ export async function createVoice(note) {
   };
   const tell = async (id, pc) => { await gathered(pc); if (!shut && peers.get(id)?.pc === pc) send({ t: 'rtc', to: id, d: { type: pc.localDescription.type, sdp: pc.localDescription.sdp } }); };
   return {
-    get on() { return !!track; }, get talking() { return talking; }, get muted() { return muted; }, peers,
+    get on() { return !!track; }, get talking() { return talking; }, get muted() { return muted; }, get off() { return off; }, peers,
     mute() { muted = !muted; }, // silences everybody else, for you only
     join(f) { for (const id of [...peers.keys()]) drop(id); send = f; send({ t: 'rtc', on: 1 }); }, // also after a reconnect
-    talk(v) { v = !!(v && track); if (v !== talking) { talking = v; track.enabled = v; } return talking; },
+    micOff() { if (track) { off = !off; track.enabled = !off; } }, // your own microphone
+    talk() { if (!ear || off) return (talking = false); const now = performance.now() / 1000; if (ear.level() > LOUD) until = now + HANG; return (talking = now < until); }, // are you speaking right now
     async message(m) {
       if (shut) return;
       try {
@@ -37,7 +39,7 @@ export async function createVoice(note) {
         } else if (m.d.type === 'answer') await peers.get(m.from)?.pc.setRemoteDescription(m.d);
       } catch (e) { console.warn('voice', e); }
     },
-    place(near) { for (const [id, p] of peers) { const n = near.find(n => n[0] === id); p.out?.set(n ? n[1] : 0, n ? n[2] : 0, n && !muted ? 1 : 0, REACH); } },
-    close() { shut = true; for (const id of [...peers.keys()]) drop(id); mic?.getTracks().forEach(t => t.stop()); },
+    place(near) { for (const [id, p] of peers) { const n = near.find(n => n[0] === id); p.out?.set(n ? n[1] : 0, n ? n[2] : 0, n && !muted ? 1 : 0, REACH); } }, // near: everybody within earshot, from the server
+    close() { shut = true; for (const id of [...peers.keys()]) drop(id); ear?.stop(); mic?.getTracks().forEach(t => t.stop()); },
   };
 }

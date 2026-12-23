@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createSim, DT } from '../lib/sim.js';
+import { createSim, DT, RING, needle } from '../lib/sim.js';
 const run = (s, sec, f) => { for (let i = 0; i < sec / DT; i++) { f?.(s); s.step(); } };
 const quiet = { npcs: 0, thieves: 0, police: 0 };
 const put = (s, c, x, z, yaw = 0) => { s.place(c, x, z); c.yaw = yaw; c.vx = c.vz = 0; };
@@ -107,15 +107,26 @@ const nab = async (z = 31, extra = {}) => { // officer with a freshly caught thi
   put(s, p, 34, z); put(s, t, 34, z + 1.1); put(s, pal, 0, 0); t.loot = 500; p.input.tap = true; run(s, 1.3); assert(t.bust); assert(p.escort === t, "escort"); return { s, p, t, pal };
 };
 const toCell = (s, p, sec = 12) => run(s, sec, () => { const [x, z] = p.escort && !p.escort.bust ? s.navTo(p, s.P.cell[0]) : [0, 0]; p.input.mx = x; p.input.mz = z; });
+await T('arrest: officer pins the thief from behind, cuffs click once, then they set off', async () => {
+  const { s, p, t } = await nab(); let clicks = 0; const seen = () => { clicks += s.events.filter(e => e.type === 'cuff').length; s.events.length = 0; };
+  run(s, 0.3); run(s, 0.3); assert(Math.hypot(p.x - t.x, p.z - t.z) < 0.6); assert.equal(p.yaw, t.yaw); assert((t.x - p.x) * Math.sin(p.yaw) + (t.z - p.z) * Math.cos(p.yaw) > 0); s.events.length = 0;
+  run(s, 2, seen); seen(); assert.equal(clicks, 1); assert.equal(t.state, 'cuffed');
+});
 await T('arrest: thief is led to the cell, arrest and money count at the door, out again after the sentence', async () => {
   const { s, p, t } = await nab(20); const x = t.x, z = t.z; run(s, 1, () => { t.input.mz = 1; p.input.dive = true; p.input.mz = -1; }); p.input.dive = false; assert(Math.hypot(t.x - x, t.z - z) < 0.01, 'nobody moves during the arrest');
   assert.equal(s.stats.arrests, 0); let far = 0; run(s, 0.6); toCell(s, p, 1.5); far = Math.hypot(t.x - p.x, t.z - p.z); assert.equal(t.state, 'cuffed'); assert(far < 1.2, 'stays at the side ' + far); toCell(s, p);
   assert.equal(t.state, 'jailed'); assert.equal(s.stats.arrests, 1); assert.equal(s.stats.recovered, 500); assert.equal(p.arrests, 1); assert.equal(p.escort, null); const a = t.x; run(s, 5, () => { t.input.mz = -1; t.input.dive = true; }); assert.equal(t.x, a);
   run(s, 26); assert.notEqual(t.state, 'jailed'); run(s, 3.5); assert.equal(t.state, 'walk'); assert.equal(t.loot, 0);
 });
-await T('arrest: knocking the officer over frees the prisoner with the money; mashing only works on a long walk', async () => {
+await T('arrest: knocking the officer over frees the prisoner with the money; four well-timed shoves floor the officer, misses and lies do not', async () => {
   let { s, p, t } = await nab(); run(s, 2); assert.equal(t.state, 'cuffed'); s.knock(p, 4, 0); run(s, 0.1); assert.equal(t.state, 'walk'); assert.equal(t.loot, 500); assert(t.heat > 0); assert.equal(p.escort, null); assert.equal(s.stats.arrests, 0); run(s, 4); assert.equal(p.state, 'walk');
-  ({ s, p, t } = await nab()); run(s, 1.4); let n = 0, at = 0; run(s, 30, () => { t.input.dive = n++ % 8 === 0; if (t.state === 'walk' && !at) at = n / 60; }); assert(at > 9 && at < 28, 'mash time ' + at);
+  const off = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180), wait = (s, t, hit) => { for (let i = 0; i < 400 && (off(needle(t.ring, s.time), t.ring.at) < t.ring.w / 2 - 6) !== hit; i++) s.step(); }, press = (s, t, q) => { t.input.dive = true; t.input.ring = q; s.step(); };
+  ({ s, p, t } = await nab()); run(s, 2); const w = [], sp = [];
+  for (let i = 0; i < RING.hits; i++) { assert.equal(t.state, 'cuffed'); w.push(t.ring.w); sp.push(Math.abs(t.ring.sp)); wait(s, t, true); press(s, t, needle(t.ring, s.time)); }
+  assert.equal(t.state, 'walk'); assert.equal(t.loot, 500); assert.equal(p.state, 'down', 'officer on the floor'); assert.equal(p.escort, null); assert(w.every((x, i) => !i || x < w[i - 1]) && sp.every((x, i) => !i || x > sp[i - 1]), 'each shove is harder');
+  ({ s, p, t } = await nab()); run(s, 2); wait(s, t, true); press(s, t, needle(t.ring, s.time)); assert.equal(t.ring.hits, 1); assert.equal(t.free, 0.25);
+  wait(s, t, false); press(s, t, needle(t.ring, s.time)); assert.equal(t.ring.hits, 0, 'a miss costs a shove'); assert(t.ring.lock > s.time); wait(s, t, true); press(s, t, needle(t.ring, s.time)); assert.equal(t.ring.hits, 0, 'and a moment'); run(s, RING.miss + 0.05);
+  wait(s, t, false); for (let i = 0; i < 6 && off(needle(t.ring, s.time), t.ring.at) < RING.lag + 10; i++) run(s, 0.1); press(s, t, t.ring.at); assert.equal(t.ring.hits, 0, 'claiming the needle was somewhere it was not'); run(s, 6); assert.equal(t.state, 'cuffed', 'doing nothing gets you nowhere');
   ({ s, p, t } = await nab()); run(s, 2); s.unseat(p); run(s, 0.1); assert.equal(t.state, 'walk', 'officer left the game'); 
 });
 await T('jailbreak: five loud seconds frees everybody; a stolen key is quick and silent; letting go starts over', async () => {
@@ -172,4 +183,33 @@ await T('shoving someone floors them, not you', async () => {
     run(s, 1.6, () => { if (shove) p.input.dive = i++ === 2; else { p.input.mz = 1; p.input.sprint = true; } hit ||= v.state === 'down'; self ||= p.state === 'down'; });
     assert(hit, 'victim falls'); assert(!self, 'attacker stays up, seed ' + seed);
   }
+});
+await T('blend in: a wanted thief is forgotten 3 times faster standing casual or sitting on a bench; moving ends it', async () => {
+  const left = async (prep, sec = 2) => { const s = await createSim({ ...quiet, role: 'thief' }), p = s.player; put(s, p, 2, 30); p.idle = 0; await prep?.(s, p); p.heat = 9; run(s, sec); return [p.heat, s, p]; };
+  const [plain] = await left(), [casual] = await left((s, p) => { p.idle = 2; });
+  assert(Math.abs(plain - 7) < 0.1, 'plain ' + plain); assert(Math.abs(casual - 3) < 0.1, 'casual ' + casual);
+  const [sat, s, p] = await left((s, p) => { const b = s.P.seat.find(q => !q.lv); put(s, p, b.x + 0.6, b.z); run(s, 0.1); assert.equal(p.useLabel, 'Sit down'); p.input.tap = true; run(s, 0.3); assert.equal(p.task?.kind, 'sit'); });
+  assert(Math.abs(sat - 3) < 0.1, 'sitting ' + sat); assert.equal(p.useLabel, 'Stand up');
+  run(s, 0.5, () => { p.input.mz = 1; }); assert.equal(p.task, null); const h = p.heat; run(s, 1, () => { p.input.mz = 1; }); assert(Math.abs(h - p.heat - 1) < 0.05, 'walking: normal speed again');
+});
+await T('fake accusation: the passenger in front gets the police on them, the crowd turns, a wanted thief is not believed', async () => {
+  const s = await createSim({ ...quiet, npcs: 4, police: 1, role: 'thief' }), p = s.player, [v, ...crowd] = s.chars.filter(c => c.role === 'npc'), cop = s.chars.find(c => c.role === 'police');
+  put(s, p, 2, 30); put(s, v, 2, 32.5); v.task = { kind: 'stand', t: 99 }; crowd.forEach((c, i) => { put(s, c, 5 + i, 34); c.task = { kind: 'stand', t: 99 }; }); put(s, cop, 2, 42, Math.PI);
+  p.input.k3 = true; s.step(); assert(v.accused > s.time, 'accused'); assert.equal(p.heat, 3); assert.equal(p.emote.id, 1); assert(p.cd.accuse > s.time + 39); assert(s.events.some(e => e.type === 'chor' && e.id === p.id));
+  assert(crowd.every(c => c.task.kind === 'gawk'), 'crowd looks'); let chased = false; run(s, 1.5, () => { chased ||= cop.brain.target === v; }); assert(chased, 'constable goes for the passenger'); assert(s.marks(cop).includes(v) || !s.sees(cop, v, 26));
+  const t = await createSim({ ...quiet, npcs: 1, role: 'thief' }), q = t.player, w = t.chars.find(c => c.role === 'npc'); put(t, q, 2, 30); put(t, w, 2, 32); w.task = { kind: 'stand', t: 99 }; q.heat = 5; q.input.k3 = true; t.step(); assert(!w.accused); assert(!q.cd.accuse);
+});
+await T('bribe: half the loot buys freedom if the officer takes it; ignored, refused by bots, and only once per arrest', async () => {
+  const setup = async () => { const s = await createSim({ ...quiet, thieves: 1, role: 'police' }), p = s.player, t = s.seat('thief'); put(s, p, 2, 30); put(s, t, 2, 31); t.loot = 400; s.caught(t, p, 'search'); run(s, 2.3); assert.equal(t.state, 'cuffed'); t.input.tap = true; s.step(); assert.equal(t.offer.amt, 200); return [s, p, t]; };
+  let [s, p, t] = await setup(); s.step(); assert.equal(p.useLabel, 'Take the bribe: ₹200'); p.input.tap = true; s.step();
+  assert.deepEqual([t.state, t.loot, p.bribes, p.escort, s.stats.arrests, t.heat], ['walk', 200, 200, null, 0, 0]); assert(s.events.some(e => e.type === 'bribe'));
+  s.caught(t, p, 'search'); assert.equal(t.state, 'walk', 'two seconds of grace'); run(s, 2.2); s.caught(t, p, 'search'); assert.equal(t.state, 'held');
+  [s, p, t] = await setup(); run(s, 5.2); assert.equal(t.offer, null); assert.equal(t.state, 'cuffed'); t.input.tap = true; s.step(); assert.equal(t.offer, null, 'one offer per arrest'); assert(!p.bribes);
+  const b = await createSim({ ...quiet, police: 1, role: 'thief' }), me = b.player, cop = b.chars.find(c => c.role === 'police'); put(b, me, 2, 30); put(b, cop, 2, 29); me.loot = 400; b.caught(me, cop, 'search'); run(b, 2.3, () => { cop.trip = 0; }); assert.equal(me.state, 'cuffed'); me.input.tap = true; b.step(); assert.equal(me.offer, null); assert.equal(me.bribed, true);
+});
+await T('gestures: seen once, not spammable; the taunt roots you for a second', async () => {
+  const s = await createSim({ ...quiet, role: 'thief' }), p = s.player; put(s, p, 2, 30);
+  p.input.emote = 3; s.step(); assert.equal(p.emote.id, 3); assert.equal(s.events.filter(e => e.type === 'emote' && e.n === 3).length, 1); const at = p.emote.at; p.input.emote = 2; s.step(); assert.equal(p.emote.at, at, 'still busy');
+  const z = p.z; run(s, 0.8, () => { p.input.mz = 1; }); assert(Math.abs(p.z - z) < 0.05, 'rooted'); run(s, 1, () => { p.input.mz = 1; }); assert(p.z - z > 1, 'walks again');
+  p.input.emote = 9; s.step(); assert.equal(p.emote.id, 3, 'nonsense ignored'); p.input.emote = 4; s.step(); assert.equal(p.emote.id, 4);
 });

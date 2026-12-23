@@ -60,7 +60,7 @@ export class RemoteSim {
   self(m) {
     this.talkers = m.vo || [];
     const me = this.player, p0 = this.priv; this.priv = m;
-    Object.assign(me, { loot: m.loot, banked: m.bk, heat: m.h, trust: m.tr, arrests: m.ar, free: m.fr, cd: m.cd, useLabel: m.u, t: m.w, bag: !!m.bag, cctv: m.cam ? { to: m.cam[0], spots: m.cam[1].map(([x, y, z]) => ({ x, y, z })) } : null, whistled: m.wh || 0, result: m.res || (m.s === 'gone' ? me.result : null), bust: m.bu, escort: m.es ? 1 + m.es[1] : null, prisoner: m.es ? this.chars[m.es[0]] : null, breaking: m.brk || 0, key: !!m.key, lit: m.lit === undefined ? null : this.chars[m.lit] });
+    Object.assign(me, { loot: m.loot, banked: m.bk, heat: m.h, trust: m.tr, arrests: m.ar, bribes: m.bb || 0, canBribe: !!m.bo, ring: m.rg ? { t0: m.rg[0], at: m.rg[1], w: m.rg[2], sp: m.rg[3], hits: m.rg[4], lock: m.rg[5] } : null, free: m.fr, cd: m.cd, useLabel: m.u, t: m.w, bag: !!m.bag, cctv: m.cam ? { to: m.cam[0], spots: m.cam[1].map(([x, y, z]) => ({ x, y, z })) } : null, whistled: m.wh || 0, result: m.res || (m.s === 'gone' ? me.result : null), bust: m.bu, escort: m.es ? 1 + m.es[1] : null, prisoner: m.es ? this.chars[m.es[0]] : null, breaking: m.brk || 0, key: !!m.key, lit: m.lit === undefined ? null : this.chars[m.lit] });
     if (Math.abs(me.stamina - m.st) > 0.12 || !this.auto) me.stamina = m.st; me.winded = !!m.wd; this.marked = m.mk; if (m.fp) { const [at, to, x, y, z, l] = m.fp; me.prints = { at, to, x, y, z, list: l.map(([x, y, z, yaw, age]) => ({ x, y, z, yaw, age })) }; } else if (me.prints?.to < this.time) me.prints = null;
     if (m.ev) for (const e of m.ev) this.events.push(e);
     if (m.tp > 0 && !(p0?.tp > 0)) { me.trip = me.tripT = m.tp; }
@@ -80,12 +80,17 @@ export class RemoteSim {
   // ---------- 60 times a second: own player ----------
   step() {
     const m = this.priv, me = this.player, i = me.input; if (!m || this.over) return; this.tick++; this.pred.time = this.time;
-    if (this.tick % 2 === 0 || i.dive || i.k1 || i.k2 || i.k3 || i.k4 || i.tap || i.casual) {
+    if (this.tick % 2 === 0 || i.dive || i.k1 || i.k2 || i.k3 || i.k4 || i.tap || i.casual || i.emote) {
       const k = (i.sprint ? 1 : 0) | (i.act ? 2 : 0) | (i.use || i.tap ? 4 : 0) | (i.dive ? 8 : 0) | (i.k1 ? 16 : 0) | (i.k2 ? 32 : 0) | (i.casual ? 64 : 0) | (i.k3 ? 128 : 0) | (i.k4 ? 256 : 0) | (i.talk ? 512 : 0);
-      this.send?.({ t: 'i', s: this.tick, x: Math.round(i.mx * 1000) / 1000, z: Math.round(i.mz * 1000) / 1000, k });
-      i.dive = i.k1 = i.k2 = i.k3 = i.k4 = i.tap = i.casual = false;
+      this.send?.({ t: 'i', s: this.tick, x: Math.round(i.mx * 1000) / 1000, z: Math.round(i.mz * 1000) / 1000, k, e: i.emote || undefined, q: i.dive && i.ring != null ? i.ring : undefined });
+      if (i.emote && me.state === 'walk' && !(me.emoteT > this.time)) { me.emoteT = this.time + 1.2; me.emote = { id: i.emote, at: this.time }; if (i.emote === 3) me.root = this.time + 1; } // shown at once; everybody else gets it from the server
+      i.dive = i.k1 = i.k2 = i.k3 = i.k4 = i.tap = i.casual = false; i.emote = 0; i.ring = null;
     }
     if (!this.auto) return;
+    if (me.task?.kind === 'sit' && !i.mx && !i.mz && !i.act) { // on a bench: the server chose the place and the way to face, go there instead of predicting
+      me.x += (m.x - me.x) * 0.15; me.z += (m.z - me.z) * 0.15; me.px = me.x; me.pz = me.z; me.vx = me.vz = me.speed = 0; this.pred.turn(me, m.yaw, 8);
+      this.hist.push({ n: this.tick, x: me.x, z: me.z, vx: 0, vz: 0, lv: me.lv }); if (this.hist.length > 90) this.hist.shift(); return;
+    }
     me.px = me.x; me.pz = me.z; me.trip = Math.max(0, me.trip - DT);
     let [dx, dz, sp, l] = this.pred.pace(me);
     if (m.ste) { const o = this.chars[m.ste[0]], d = Math.hypot(o.x - me.x, o.z - me.z); if (!l && d > 0.74) { dx = (o.x - me.x) / d; dz = (o.z - me.z) / d; sp = Math.max(o.speed * 1.15, 0.8); } sp = Math.min(sp, 2.4); }
@@ -100,7 +105,8 @@ export class RemoteSim {
   frame(dt) {
     if (this.off === undefined) return; const T = this.st = performance.now() / 1000 + this.off, R = T - LAG, me = this.player, m = this.priv; this.time = T; // cooldowns and clock use server time
     for (const t of this.trains) if (t.at !== undefined) { const left = t.t - (R - t.at); t.off = trainOff(t.state, left); }
-    this.queue = this.queue.filter(q => { if (q.at > R) return true; if (q.look) this.look(q.look); else if (R - q.at < 1) this.events.push(q.e); return false; });
+    this.queue = this.queue.filter(q => { if (q.at > R) return true; if (q.look) this.look(q.look); else if (R - q.at < 1) { const e = q.e, t = this.chars[e.id], o = this.chars[e.cop]; this.events.push(e); if (e.type === 'caught' && t && o) t.arrest = o.arrest = { at: T, how: e.how, thief: t, cop: o, yaw: e.yaw }; if (e.type === 'emote' && t && !(t === me && me.emote && T - me.emote.at < 1)) t.emote = { id: e.n, at: T }; } return false; });
+    if (me.escort === 2 && me.arrest) me.yaw = me.arrest.yaw;
     let holds = null;
     for (const c of this.chars) {
       const b = c.buf; while (b.length > 1 && b[1].at <= R) { b.shift(); c.fresh = true; }

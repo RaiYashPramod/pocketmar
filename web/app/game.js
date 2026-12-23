@@ -15,7 +15,7 @@ export default function Game() {
       <div id="pub"><p className="row"><button className="q" id="make">Create private game</button></p>
         <form id="have" className="row"><input id="codein" maxLength={7} autoComplete="off" spellCheck={false} placeholder="Code" aria-label="Private game code" /><button className="q">Enter private game</button></form><p id="err" role="alert" /></div>
       <div id="priv" hidden><p>Private game <b id="code" /></p><p>Send the link to your friends first, then join.</p><p className="row"><button className="q" id="copy">Copy invite link</button><button className="q" id="leave">Back to public game</button></p>
-        <label className="tick"><input type="checkbox" id="voice" /><span>Voice chat. Hold <b>T</b> to talk, only people near you hear it, thieves and police alike.<br />Calls go directly between players, so others with voice on could see your IP address.</span></label></div>
+        <label className="tick"><input type="checkbox" id="voice" /><span>Voice chat. Your microphone stays on: everyone near you hears you, thieves and police alike. Headphones recommended.<br />Calls go directly between players, so others with voice on could see your IP address.</span></label></div>
       <p id="mk" /><p><button className="q" data-r="thief" data-lab="1">Practice alone first</button></p>
     </div></div>
   </>;

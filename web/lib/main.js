@@ -1,10 +1,10 @@
-import { createSim, DT, TUNE, CCTV } from './sim.js';
+import { createSim, DT, TUNE, CCTV, needle } from './sim.js';
 import { connect } from './remote.js';
 import { View, loadAssets } from './render.js';
-import { unlock, listen, sound, crowdLevel, announce, state as audioState } from './audio.js';
+import { unlock, listen, sound, crowdLevel, announce, duck, near, state as audioState } from './audio.js';
 import { obstacles, GATES } from './world.js';
 import { createHud, esc } from './hud.js';
-import { createVoice } from './voice.js';
+import { createVoice, REACH } from './voice.js';
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -69,18 +69,19 @@ const lock = () => { if (view?.mode === 'behind' && live) $('c').requestPointerL
 document.querySelectorAll('[data-r]').forEach(b => { b.onclick = () => (b.dataset.lab ? start(b.dataset.r) : play(b.dataset.r)); });
 document.addEventListener('mousedown', e => { if (e.target.id === 'c') lock(); });
 document.addEventListener('mousemove', e => {
+  if (H?.wheel && live) return H.wheelMove(e.movementX, e.movementY); // choosing a gesture: the camera holds still
   if (!view || document.pointerLockElement !== $('c')) return;
   view.yaw -= e.movementX * 0.0026; view.pitch = Math.max(-0.1, Math.min(1.1, view.pitch + e.movementY * 0.002));
 });
-addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
-addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; H?.wheelClose(); });
+addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyJ' && H?.wheel) { const n = H.wheelClose(); if (n && live) sim.player.input.emote = n; } });
 addEventListener('keydown', e => {
   if (!live || e.metaKey || e.ctrlKey) return;
   if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
   if (e.repeat) return;
   keys[e.code] = true;
   const i = sim.player.input;
-  if (e.code === 'Space') i.dive = true;
+  if (e.code === 'Space') { i.dive = true; const me = sim.player; if (me.state === 'cuffed' && me.ring) i.ring = needle(me.ring, sim.time); } // the server judges the needle where you saw it
   if (e.code === 'KeyC') { if (sim.lab) sim.player.idle = (sim.player.idle + 1) % 5; else i.casual = true; }
   if (e.code === 'Digit1') i.k1 = true;
   if (e.code === 'Digit2') i.k2 = true;
@@ -88,6 +89,8 @@ addEventListener('keydown', e => {
   if (e.code === 'Digit4') i.k4 = true;
   if (e.code === 'KeyF') i.tap = true;
   if (e.code === 'KeyM') voice?.mute();
+  if (e.code === 'KeyN') voice?.micOff();
+  if (e.code === 'KeyJ') H.wheelOpen();
   if (e.code === 'KeyH') H.help();
   if (/^Digit[1-4]$/.test(e.code)) H.press(e.code[5] - 1);
   if (e.code === 'KeyV') { view.mode = view.mode === 'behind' ? 'high' : 'behind'; view.hc = null; view.mode === 'high' ? document.exitPointerLock?.() : lock(); }
@@ -105,7 +108,7 @@ function readInput() {
   const f = on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown'), r = on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft');
   const y = view.mode === 'behind' ? view.yaw : Math.PI, s = Math.sin(y), c = Math.cos(y);
   i.mx = s * f - c * r; i.mz = c * f + s * r;
-  i.sprint = on('ShiftLeft', 'ShiftRight'); i.act = !!keys.KeyE; i.use = !!keys.KeyF; i.talk = !!voice?.talk(keys.KeyT && document.hasFocus());
+  i.sprint = on('ShiftLeft', 'ShiftRight'); i.act = !!keys.KeyE; i.use = !!keys.KeyF; i.talk = !!voice?.talk();
 }
 const pops = [];
 function pop(x, y, z, text, cls = '') {
@@ -125,11 +128,12 @@ function handleEvents() {
     if (e.type === 'alarm') { $('pa').textContent = e.text; $('pa').style.opacity = 1; paT = 4; for (const t of [0, 350, 700]) setTimeout(() => sound('whistle', e.x, e.z, 0.8, 90, 1.25), t); if (me.role === 'police') sound('chime', null, 0, 0.5); }
     if (e.type === 'breakout') { view.doorT = 1.6; sound('thud', e.x, e.z, 0.9, 40, 1.5); }
     if (e.type === 'jailed') { view.doorT = 0.35; sound('thud', e.x, e.z, 1, 40, 0.6); }
+    if (e.type === 'emote') { if (e.n === 5 && d < 34) sound('oye', e.x, e.z, 0.9, 18, 0.95 + Math.random() * 0.1); continue; }
     if (H.event(e)) continue;
     if (e.type === 'over') { finish(); continue; }
     if (d > 34) continue;
     if (e.type === 'loot' && !mine) continue; // pickpocketing is silent to everyone else
-    const snd = { knock: 'thud', bump: 'bump', loot: 'cloth', chor: 'chor', caught: 'whistle', whistle: 'whistle', slip: 'skid', skid: 'skid' }[e.type];
+    const snd = { knock: 'thud', bump: 'bump', tug: 'bump', loot: 'cloth', chor: 'chor', caught: 'whistle', cuff: 'cuff', whistle: 'whistle', slip: 'skid', skid: 'skid' }[e.type];
     if (snd) sound(snd, e.x, e.z, { bump: 0.55, loot: 0.8, skid: 0.5, whistle: 0.45 }[e.type] ?? 1, e.type === 'chor' ? 45 : 26, 0.94 + Math.random() * 0.12);
     if (e.type === 'bump' && e.text && now > shoutT) { shoutT = now + (mine ? 700 : 3500); sound(any(['angry0', 'angry1', 'angry2', 'angry3', 'angry4']), e.x, e.z, 0.9, 16); }
     if (e.type === 'knock') { view.puff(e.x, (e.y || 0) + 0.2, e.z, 6); if (d < 9) view.shake = Math.min(1, view.shake + (mine ? 0.7 : 0.2) * (1 - d / 9)); }
@@ -145,7 +149,7 @@ function finish() {
   live = false; quiet(); document.exitPointerLock?.();
   sessionStorage.removeItem('pm-room'); const s = sim.stats, won = s.escaped > s.recovered ? 'Thieves win' : 'Police win';
   menu(won, `Escaped with ₹${s.escaped}. Recovered ₹${s.recovered}. Arrests ${s.arrests}. Commotions calmed ${s.resolved}. People knocked over ${s.knocks}.`);
-  $('ob').innerHTML = (sim.board || []).map(([n, r, v]) => `<tr><td>${esc(n)}</td><td>${r === 'thief' ? 'Thief' : 'Police'}</td><td>${r === 'thief' ? '₹' + v + ' escaped with' : v + ' arrests'}</td></tr>`).join('');
+  $('ob').innerHTML = (sim.board || []).map(([n, r, v, b]) => `<tr><td>${esc(n)}</td><td>${r === 'thief' ? 'Thief' : 'Police'}</td><td>${r === 'thief' ? '₹' + v + ' escaped with' : v + ' arrests' + (b ? ', ₹' + b + ' in bribes' : '')}</td></tr>`).join('');
 }
 function hud(dt) {
   H.update(dt, view);
@@ -186,7 +190,8 @@ function loop(now) {
     while (acc >= DT) { sim.step(); acc -= DT; }
     sim.frame?.(dt);
     handleEvents(); if (voice) voice.place(sim.talkers || []); H.voice = voice;
-  }
+    let k = 0; if (voice && !voice.muted) for (const [, x, z, , on] of sim.talkers || []) if (on) k = Math.max(k, 0.35 + 0.65 * near(x, z, REACH)); duck(k); // a voice close by pushes the station noise down
+  } else duck(0);
   view.frame(acc / DT, dt); if (live) ambience(dt);
   if (live) { hud(dt); if (frames % 6 === 0) map(); }
   frames++; fpsT += real;

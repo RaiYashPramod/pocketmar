@@ -40,8 +40,19 @@ export const CCTV = { cd: 28, time: 8, every: 2, r: 7, off: 5 }, WHISTLE = { cd:
 // Getting within NEAR metres of a thief while a scan runs lights them up once, for LIT seconds.
 export const SCAN = { cd: 30, r: 15, time: 12, keep: 14, late: 2, step: 0.6, max: 160, near: 6, lit: 1.2 }, LOCK = { cd: 50, time: 10 };
 // An arrest: BUST seconds of standing caught, then the officer walks the thief to the cell. It counts once they are locked up.
-export const JAIL = { time: 25, crowd: 15, reach: 2.4, break: 5, key: 0.6, reward: 500, walk: 45 }, BUST = 1.6;
-export const newInput = () => ({ mx: 0, mz: 0, sprint: false, act: false, use: false, dive: false, k1: false, k2: false, k3: false, k4: false, tap: false });
+export const JAIL = { time: 25, crowd: 15, reach: 2.4, break: 5, key: 0.6, reward: 500, walk: 45 }, BUST = 1.9, CUFF = 0.95; // CUFF: seconds left when the handcuffs click
+// How far down an arrested thief is, e seconds in: a tackle puts them on the floor, then the officer hauls them up.
+export const floored = (how, e) => { const k = x => (x = Math.max(0, Math.min(1, x))) * x * (3 - 2 * x); return how === 'tackle' ? k(e / 0.2) * (1 - k((e - 1.15) / 0.55)) : 0; };
+// Gestures (input.emote is 1..5). ACCUSE: a thief points at a passenger. BRIBE: a cuffed thief offers half the loot, once per arrest.
+export const EMOTES = ['point', 'shrug', 'taunt', 'salute', 'wave'], ACCUSE = { cd: 40, r: 4.5, time: 8, heat: 3 }, BRIBE = { time: 5, grace: 2 }, BLEND = 3;
+// A thief who sits on a bench or stands about like a passenger (C) is forgotten BLEND times faster.
+export const blending = c => c.role === 'thief' && c.state === 'walk' && !c.steal && !(c.speed > 0.3) && (c.task?.kind === 'sit' || c.idle > 0);
+// Slipping out of an officer's grip: a needle runs round a ring, Space while it is on the yellow arc is a shove. RING.hits shoves and the officer goes down.
+// Each shove makes the arc narrower and the needle faster, and turns it round; a miss costs one shove and RING.miss seconds. Angles in degrees, 0 at the top, clockwise.
+export const RING = { hits: 4, w: 58, shrink: 6, sp: 230, faster: 25, miss: 0.6, lag: 80 };
+export const needle = (g, time) => (((time - g.t0) * g.sp) % 360 + 360) % 360;
+const apart = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180);
+export const newInput = () => ({ mx: 0, mz: 0, sprint: false, act: false, use: false, dive: false, k1: false, k2: false, k3: false, k4: false, tap: false, emote: 0, ring: null }); // ring: where the player saw the needle when they pressed
 
 export async function createSim(opts = {}) {
   await RAPIER.init();
@@ -96,7 +107,7 @@ export class Sim {
     const free = this.chars.filter(c => c.role === role && !c.player);
     const c = free.find(c => !c.extra && (c.state === 'walk' || c.state === 'gone')) || free.find(c => c.extra) || null;
     if (!c) return null;
-    Object.assign(c, { player: true, input: newInput(), trust: 100, arrests: 0, resolved: 0, banked: 0, cd: role === 'police' ? { gates: this.gatesReady } : {}, result: null, winded: false, useLabel: null, cctv: null, prints: null, trail: [], whistled: 0 });
+    Object.assign(c, { player: true, input: newInput(), trust: 100, arrests: 0, bribes: 0, resolved: 0, banked: 0, cd: role === 'police' ? { gates: this.gatesReady } : {}, result: null, winded: false, useLabel: null, cctv: null, prints: null, trail: [], whistled: 0 });
     this.enter(c, this.pick(this.P.gate)); c.yaw = Math.PI; c.idle = 0;
     return c;
   }
@@ -105,7 +116,7 @@ export class Sim {
     if (c.extra) { if (c.state === 'down') this.standUp(c); if (c.heldBy) this.release(c); c.steal = c.check = null; this.bench(c); }
   }
   counts() { const n = r => this.chars.filter(c => c.role === r && c.state !== 'gone').length; return { thief: n('thief'), police: n('police') }; }
-  marks(me) { return me.role === 'police' ? this.chars.filter(c => c.role === 'thief' && c.heat > 0 && this.sees(me, c, 26)) : []; }
+  marks(me) { return me.role === 'police' ? this.chars.filter(c => ((c.role === 'thief' && c.heat > 0) || c.accused > this.time) && this.sees(me, c, 26)) : []; } // an accused passenger looks exactly like a wanted thief
 
   // ---------- physics world ----------
   buildStatic() {
@@ -189,7 +200,7 @@ export class Sim {
       state: 'walk', t: 0, vx: 0, vz: 0, q: null, hits: [], trip: 0, cross: 0, loot: 0, heat: 0, task: null, steal: null, check: null, heldBy: null, bagValue: 0,
       pace: this.rnd(1.25, 2), bag: c.role === 'npc' && this.rnd() < 0.4, bagId: null, stamina: 1,
       purse: Array.from({ length: 1 + Math.floor(this.rnd(3)) }, () => this.pick(ITEMS)), glance: null, brain: { t: this.rnd(3, 12) }, bust: null, captor: null, escort: null, key: false, breaking: 0, lit: null,
-      skid: 0, press: 0, shoveT: -9, jolt: { x: 0, z: 0 }, grabT: -9,
+      skid: 0, press: 0, shoveT: -9, jolt: { x: 0, z: 0 }, grabT: -9, accused: 0, protest: 0, ring: null, emote: null, emoteT: 0, root: 0, offer: null, bribed: false, safe: 0,
     });
     this.place(c, p.x + this.rnd(-p.r, p.r), p.z + this.rnd(-p.r, p.r * 0.2));
   }
@@ -343,6 +354,7 @@ export class Sim {
   }
   npc(c) {
     if (!c.task) this.npcTask(c);
+    if (c.protest && this.time > c.protest) { c.protest = 0; this.emit('wrong', c, 'Main?! Main nahi!'); } // answers the accusation a moment later
     const k = c.task;
     k.t -= DT;
     let dx = 0, dz = 0, sp = c.pace;
@@ -469,10 +481,14 @@ export class Sim {
   held(c) {
     const v = c.heldBy;
     if (c.bust) { // arrested: stands there for a moment so everybody can see it
-      c.x = c.bust.x; c.z = c.bust.z; c.vx = c.vz = c.speed = 0; if (c.bust.by) this.face(c, c.bust.by.x, c.bust.by.z);
+      c.x = c.bust.x; c.z = c.bust.z; c.vx = c.vz = c.speed = 0;
+      const o = c.bust.by, ar = c.arrest; if (o?.state === 'walk' && Math.hypot(o.x - c.x, o.z - c.z) < 3) { // the officer gets behind them, or on top of them
+        const d = 0.46 - 0.3 * floored(ar.how, this.time - ar.at), k = Math.min(1, DT * 14); c.yaw = o.yaw = ar.yaw; o.vx = o.vz = o.speed = 0; o.x += (c.x - Math.sin(ar.yaw) * d - o.x) * k; o.z += (c.z - Math.cos(ar.yaw) * d - o.z) * k;
+      }
+      if (o && c.bust.t > CUFF && c.bust.t - DT <= CUFF) this.emit('cuff', c);
       if ((c.bust.t -= DT) > 0) return;
       const by = c.bust.by; c.bust = null; if (!by) return this.lockUp(c, null);
-      c.state = 'cuffed'; c.t = JAIL.walk; c.free = 0; return;
+      c.state = 'cuffed'; c.t = JAIL.walk; c.free = 0; c.ring = this.newRing(0); return;
     }
     c.t -= DT; c.vx = c.vz = 0; c.free -= 0.22 * DT;
     if (!v || v.state !== 'walk') { this.release(c); c.state = 'walk'; return; }
@@ -485,31 +501,51 @@ export class Sim {
     } else if (c.t < 0) this.caught(c, null, 'crowd');
   }
   caught(t, by, how) {
-    if (t.bust || by?.escort) return; this.release(t); if (t.state === 'down') this.standUp(t);
-    this.emit('caught', t, by ? 'PAKDA GAYA!' : 'PUBLIC NE PAKDA!'); Object.assign(this.events[this.events.length - 1], { loot: t.loot, how, by: by?.id });
+    if (t.bust || by?.escort || t.safe > this.time) return; this.release(t); t.task = null; t.offer = null; t.bribed = false; if (t.state === 'down') this.standUp(t);
+    const yaw = by && Math.hypot(t.x - by.x, t.z - by.z) > 0.05 ? Math.atan2(t.x - by.x, t.z - by.z) : by?.yaw;
+    this.emit('caught', t, by ? 'PAKDA GAYA!' : 'PUBLIC NE PAKDA!'); Object.assign(this.events[this.events.length - 1], { loot: t.loot, how, by: by?.id, yaw });
     if (by) { by.escort = t; t.captor = by; by.brain.target = null; by.check = by.steal = null; }
     t.result = { caught: true, loot: t.loot, how, by: by?.id };
     t.steal = null; t.heat = t.breaking = 0; t.state = 'held'; t.bust = { t: BUST, by, x: t.x, z: t.z };
+    if (by) t.arrest = by.arrest = { at: this.time, how, thief: t, cop: by, yaw };
   }
   // ---------- arrest, walk to the station, jail ----------
   cuffed(c) { // walks beside the officer; anything that stops the officer sets them free
-    const p = c.captor; c.t -= DT; c.free = Math.max(0, (c.free || 0) - 0.1 * DT);
+    const p = c.captor; c.t -= DT;
     if (!p || p.state !== 'walk' || p.escort !== c || c.t < 0) return this.unhand(c);
-    if (c.input.dive && !(c.tug > this.time)) { c.tug = this.time + 0.1; c.free += 0.02; } // slow, so it only pays on a long walk
-    if (c.free >= 1) { p.trip = p.tripT = 0.9; p.vx = p.vz = 0; return this.unhand(c); }
+    if (c.offer && c.offer.to < this.time) { c.offer = null; this.note(c, 'The officer ignored your bribe', 'bad'); }
+    if (c.input.tap && c.loot > 1 && !c.bribed) { // one try per arrest
+      c.bribed = true;
+      if (!p.player) this.note(c, 'This constable cannot be bought', 'bad');
+      else { c.offer = { amt: Math.floor(c.loot / 2), to: this.time + BRIBE.time }; this.note(c, `Offered ₹${c.offer.amt}. Waiting for the officer...`); this.note(p, `Your prisoner offers ₹${c.offer.amt} to walk free`); }
+    }
+    const g = c.ring;
+    if (g && c.input.dive && !(g.lock > this.time)) { // the press counts where the player saw the needle, as long as that is believable
+      const a = needle(g, this.time), q = c.input.ring ?? a;
+      if (apart(q, a) < RING.lag && apart(q, g.at) <= g.w / 2) { c.ring = this.newRing(g.hits + 1); p.jolt.x += (p.x - c.x) * 3; p.jolt.z += (p.z - c.z) * 3; p.vx *= 0.3; p.vz *= 0.3; this.emit('tug', c, g.hits + 1 < RING.hits ? 'DHAKKA!' : ''); }
+      else { g.hits = Math.max(0, g.hits - 1); g.lock = this.time + RING.miss; this.note(c, 'Missed. The officer tightens the grip', 'bad'); }
+      c.free = c.ring.hits / RING.hits;
+    }
+    if (c.ring?.hits >= RING.hits) { const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz) || 1; this.unhand(c); this.knock(p, dx / d * 5, dz / d * 5, { by: c }); return; } // the last shove floors the officer
     const s = Math.sin(p.yaw), k = Math.cos(p.yaw), x = p.x + k * 0.62 - s * 0.15, z = p.z - s * 0.62 - k * 0.15, dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz);
     if (d > 3 || c.lv !== p.lv) { c.x = c.px = p.x; c.z = c.pz = p.z; c.lv = p.lv; c.vx = c.vz = c.speed = 0; return; }
     const v = Math.min(7, d * 9); c.vx = d > 0.02 ? dx / d * v : 0; c.vz = d > 0.02 ? dz / d * v : 0; c.x += c.vx * DT; c.z += c.vz * DT; c.speed = v; this.turn(c, p.yaw, 9);
   }
+  newRing(hits) { return { t0: this.time, at: 80 + Math.floor(this.rnd(200)), w: RING.w - hits * RING.shrink, sp: (hits % 2 ? -1 : 1) * (RING.sp + hits * RING.faster), hits, lock: 0 }; } // never starts under the needle
   unhand(c) { // slipped away, or the officer went down
     const p = c.captor; if (p) { p.escort = null; this.note(p, 'Your prisoner got away!', 'bad'); }
     Object.assign(c, { captor: null, bust: null, state: 'walk', result: null, heat: 10, stamina: 1, winded: false, ignore: 0.5, free: 0 });
     this.emit('freed', c, 'CHHOOT GAYA!');
   }
+  bribe(p, t) { // the officer pockets it: no arrest, and the thief keeps the rest
+    const a = t.offer.amt; t.loot -= a; p.bribes = (p.bribes || 0) + a; p.escort = null; p.useLock = true; p.useLabel = null;
+    Object.assign(t, { captor: null, offer: null, state: 'walk', result: null, heat: 0, stamina: 1, winded: false, ignore: 0.5, free: 0, safe: this.time + BRIBE.grace });
+    this.note(p, `₹${a} in your pocket. No arrest`, 'good'); this.note(t, `Bought your way out for ₹${a}`, 'good'); this.emit('bribe', p, 'CHAI-PAANI...');
+  }
   lockUp(t, by) {
     this.stats.arrests++; this.stats.recovered += t.loot; if (t.result) t.result.loot = t.loot;
     this.emit('jailed', t, 'ANDAR!'); Object.assign(this.events[this.events.length - 1], { loot: t.loot, by: by?.id });
-    if (by) { by.escort = null; by.trust = Math.min(100, by.trust + 15); by.arrests = (by.arrests || 0) + 1; this.events.push({ type: 'arrest', id: by.id, x: by.x, y: 0, z: by.z, who: t.id, loot: t.loot }); }
+    if (by) { by.escort = null; by.trust = Math.min(100, by.trust + 15); by.arrests = (by.arrests || 0) + 1; this.events.push({ type: 'arrest', id: by.id, x: by.x, y: 0, z: by.z, who: t.id, loot: t.loot }); if (!by.player) this.emote(by, 4); }
     const used = new Set(this.inmates().map(c => c.slot)); let i = 0; while (used.has(i)) i++; const s = CELL.slot(i);
     Object.assign(t, { slot: i, state: 'jailed', t: by ? JAIL.time : JAIL.crowd, captor: null, loot: 0, heat: 0, bag: false, key: false, x: s.x, z: s.z, px: s.x, pz: s.z, vx: 0, vz: 0, speed: 0, lv: 0, y: 0, hop: 0, yaw: Math.PI });
     if (t.player && this.rnd() < 0.6) { const h = this.chars.find(o => o.role === 'thief' && !o.player && o.state === 'walk' && !o.heat && !o.loot); if (h) h.brain.rescue = true; } // a friendly bot may come for a real player
@@ -544,6 +580,8 @@ export class Sim {
     if (near(this.cow, 2.6) && !this.cow.spook) return ['Spook the cow', () => { this.cow.spook = 7; this.emit('moo', this.cow, 'MOOOO!'); this.commotion(this.cow.x, this.cow.z, 'Cow on the loose'); }];
     const tr = this.trains.find(t => t.state === 'stopped' && Math.abs(Math.abs(c.x - t.x) - 3.6) < 0.9 && c.z < TRAIN.z1);
     if (tr && c.loot) return ['Escape by train', () => this.escape(c, 'train')];
+    const seat = this.P.seat.find(p => p.lv === c.lv && near(p, 1.3) && !(p.by && p.by !== c && p.by.task?.poi === p));
+    if (seat) return ['Sit down', () => { seat.by = c; c.task = { kind: 'sit', poi: seat }; }];
     return null;
   }
   throwStuff(c) {
@@ -564,6 +602,24 @@ export class Sim {
       for (const o of this.neighbours(x, z, 10, [], c.lv)) if (o.role === 'npc' && o.state === 'walk' && o.task?.kind !== 'hold')
         o.task = { kind: 'grab', x: x + this.rnd(-1.6, 1.6), z: z + this.rnd(-1.6, 1.6), t: 6 };
     }
+  }
+  emote(c, n) { // a gesture everybody nearby sees. The taunt is a little dance: no walking while it lasts
+    if (!(n >= 1 && n <= EMOTES.length) || c.state !== 'walk' || c.emoteT > this.time) return false;
+    c.emoteT = this.time + 1.2; c.emote = { id: n, at: this.time }; if (n === 3) c.root = this.time + 1;
+    this.emit('emote', c); this.events[this.events.length - 1].n = n; return true;
+  }
+  accuse(c) { // point at a passenger and shout thief: the crowd and the constables look at them, not at you
+    if (!c.input.k3 || c.cd.accuse > this.time) return;
+    if (c.heat > 0) return this.note(c, 'You are wanted. Nobody would believe you', 'bad');
+    const s = Math.sin(c.yaw), k = Math.cos(c.yaw); let best = null, bd = ACCUSE.r;
+    for (const o of this.near(c, ACCUSE.r, [])) {
+      const dx = o.x - c.x, dz = o.z - c.z, d = Math.hypot(dx, dz) || 0.01;
+      if (o.role === 'npc' && o.state === 'walk' && o.task?.kind !== 'hold' && o.task?.kind !== 'sit' && (dx * s + dz * k) / d > 0.5 && d < bd) { bd = d; best = o; }
+    }
+    if (!best) return this.note(c, 'Face a passenger to accuse them');
+    c.cd.accuse = this.time + ACCUSE.cd; c.heat = ACCUSE.heat; best.accused = this.time + ACCUSE.time; c.emoteT = 0; this.emote(c, 1);
+    this.emit('chor', c, 'YEH CHOR HAI!'); best.task = { kind: 'stand', t: ACCUSE.time, fx: c.x, fz: c.z }; best.protest = this.time + 0.8;
+    for (const o of this.near(best, 8, [])) if (o !== best && o.role === 'npc' && o.state === 'walk' && !o.glance && (o.task?.kind === 'go' || o.task?.kind === 'stand') && !o.task.run) o.task = { kind: 'gawk', x: best.x, z: best.z, ring: this.rnd(1.4, 3), t: 6 };
   }
   shove(c) {
     if (c.cd.shove > this.time) return;
@@ -664,7 +720,7 @@ export class Sim {
     for (const o of this.near(c, 1, [])) {
       if (o === c || (o.state !== 'walk' && o.state !== 'held')) continue;
       if (o.bust) continue;
-      if (o.role === 'thief' && (o.loot || o.heat)) { this.caught(o, c, 'tackle'); c.dive = 0; break; }
+      if (o.role === 'thief' && (o.loot || o.heat)) { this.caught(o, c, 'tackle'); if (c.escort) { c.dive = c.hop = 0; return; } break; }
       if (o.role === 'police') continue;
       if (this.knock(o, c.dx * 6, c.dz * 6, { by: c })) this.wrong(c, o, 10);
     }
@@ -675,7 +731,8 @@ export class Sim {
   pace(c) { // where the keys want to go and how fast; also used by the browser to predict its own player
     const i = c.input, thief = c.role === 'thief', l = Math.hypot(i.mx, i.mz), dx = l ? i.mx / l : 0, dz = l ? i.mz / l : 0;
     if (c.winded && c.stamina > 0.3) c.winded = false;
-    if (c.escort) { c.running = false; c.stamina = Math.min(1, c.stamina + DT / 6); return [dx, dz, c.escort === 2 || c.escort.bust ? 0 : T('escortSpeed'), l]; } // walking a prisoner to the cell
+    if (c.escort) { c.running = false; c.stamina = Math.min(1, c.stamina + DT / 6); return c.escort === 2 || c.escort.bust ? [0, 0, 0, 0] : [dx, dz, T('escortSpeed'), l]; } // walking a prisoner to the cell
+    if (c.root > this.time) { c.running = false; return [0, 0, 0, 0]; } // mid-taunt
     const run = i.sprint && l > 0 && !c.winded;
     c.stamina += run ? -DT / T(thief ? 'thiefStamina' : 'policeStamina') : DT / 6;
     c.stamina = Math.max(0, Math.min(1, c.stamina));
@@ -688,7 +745,13 @@ export class Sim {
     if (!i.act) c.actLock = false;
     if (i.dive) c.press = this.time + 0.18;
     if (c.dive > 0) return this.doDive(c);
+    if (i.emote) this.emote(c, i.emote);
     let [dx, dz, sp, l] = this.pace(c);
+    if (thief && c.task?.kind === 'sit') { // on a bench like any passenger, until a key says otherwise
+      const p = c.task.poi;
+      if (l || i.act || c.press > this.time || ((i.use || i.tap) && !c.useLock) || Math.hypot(p.x - c.x, p.z - c.z) > 1.6) { c.task = null; c.useLock = true; }
+      else { c.x += (p.x - c.x) * 0.1; c.z += (p.z - c.z) * 0.1; this.turn(c, 0, 8); c.vx = c.vz = c.speed = 0; c.useLabel = 'Stand up'; if (!i.use) c.useLock = false; return; }
+    }
     if (thief) {
       if (this.doBreak(c)) dx = dz = 0; else this.doSteal(c);
       if (c.state !== 'walk') return;
@@ -698,7 +761,7 @@ export class Sim {
         sp = Math.min(sp, 2.4);
       }
       if (c.press > this.time) this.shove(c);
-      this.throwStuff(c);
+      this.throwStuff(c); this.accuse(c);
       const u = this.useThief(c);
       c.useLabel = u && u[0];
       if ((i.use || i.tap) && !c.useLock) { c.useLock = true; if (u) { u[1](); if (c.state !== 'walk') return; } }
@@ -707,8 +770,11 @@ export class Sim {
       for (const it of this.loose) if (Math.abs((it.y || 0) - c.y) < 1 && Math.hypot(it.x - c.x, it.z - c.z) < 0.9) { it.t = 0; c.loot += it.val; this.emit('loot', c, `${it.name} ₹${it.val}`); }
     } else {
       this.policePowers(c);
-      if (c.escort) { if (!c.escort.bust && !c.lv && Math.hypot(CELL.x - c.x, CELL.z - c.z) < JAIL.reach) this.lockUp(c.escort, c); }
-      else { this.doCheck(c); if (c.check) sp *= 0.6; if (c.press > this.time) this.startDive(c); }
+      if (c.escort) {
+        const t = c.escort, o = t.offer; c.useLabel = o ? `Take the bribe: ₹${o.amt}` : null;
+        if (o && (i.use || i.tap) && !c.useLock) this.bribe(c, t); else if (!t.bust && !c.lv && Math.hypot(CELL.x - c.x, CELL.z - c.z) < JAIL.reach) this.lockUp(t, c);
+        if (!i.use && !i.tap) c.useLock = false;
+      } else { c.useLabel = null; this.doCheck(c); if (c.check) sp *= 0.6; if (c.press > this.time) this.startDive(c); }
     }
     if (!c.player) [dx, dz] = this.avoid(c, dx, dz);
     this.move(c, dx, dz, sp);
@@ -736,7 +802,8 @@ export class Sim {
     const cop = this.chars.find(o => o.role === 'police' && o.state === 'walk' && Math.hypot(o.x - c.x, o.z - c.z) < 9 && (c.heat || o.check?.o === c));
     if (cop && !b.panic) { b.panic = 5; c.heat = Math.max(c.heat, 4); }
     if (b.panic > 0 || c.heat > 6) {
-      b.panic = Math.max(0, (b.panic || 0) - DT); b.mark = null;
+      const was = b.panic; b.panic = Math.max(0, (b.panic || 0) - DT); b.mark = null;
+      if (was > 0 && !b.panic && !cop && !c.heat && this.rnd() < 0.4) this.emote(c, 3); // got away with it
       if (!b.exit) {
         const from = cop || c;
         b.exit = [...this.P.gate].sort((p, q) => Math.hypot(q.x - from.x, q.z - from.z) - Math.hypot(p.x - from.x, p.z - from.z))[c.loot ? 0 : 1];
@@ -776,7 +843,7 @@ export class Sim {
         const d = Math.hypot(o.x - c.x, o.z - c.z);
         if (d > 20) continue;
         const guilty = o.role === 'thief' && (o.heat > 0 || (o.steal && d < 7));
-        const looksGuilty = o.speed > 4 && !this.trains.some(t => t.state === 'stopped') && this.rnd() < 0.02; // fooled by late commuters
+        const looksGuilty = o.accused > this.time || o.speed > 4 && !this.trains.some(t => t.state === 'stopped') && this.rnd() < 0.02; // fooled by late commuters
         if ((guilty || looksGuilty) && d < bd && this.sees(c, o)) { bd = d; best = o; }
       }
       if (best) { if (b.target !== best) this.emit('whistle', c, 'RUKO!'); b.target = best; b.lost = 5; b.last = null; }
@@ -818,7 +885,7 @@ export class Sim {
         continue;
       }
       for (const o of this.near(c, c.r + 0.8, list).slice()) {
-        if (o.id <= c.id || o.state === 'down' || c.state === 'down' || c.state === 'cuffed' || o.state === 'cuffed' || c.state === 'jailed' || o.state === 'jailed') continue;
+        if (o.id <= c.id || o.state === 'down' || c.state === 'down' || c.state === 'cuffed' || o.state === 'cuffed' || c.state === 'jailed' || o.state === 'jailed' || c.escort === o || o.escort === c) continue;
         const dx = o.x - c.x, dz = o.z - c.z, d = Math.hypot(dx, dz) || 0.01, over = c.r + o.r - d;
         if (over <= 0) continue;
         const nx = dx / d, nz = dz / d;
@@ -900,7 +967,7 @@ export class Sim {
       if (b) b.push(c); else this.hash.set(k, [c]);
     }
     for (const c of this.chars) {
-      c.heat = Math.max(0, c.heat - DT); c.trip = Math.max(0, c.trip - DT);
+      c.heat = Math.max(0, c.heat - DT * (blending(c) ? BLEND : 1)); c.trip = Math.max(0, c.trip - DT);
       c.ignore -= DT; 
       if (c.state === 'gone') { c.t -= DT; if (c.t < 0) this.comeBack(c); continue; }
       if (c.state === 'getup' || c.state === 'suspended') { c.t -= DT; c.speed = c.vx = c.vz = 0; if (c.t < 0) c.state = 'walk'; continue; }
@@ -912,7 +979,7 @@ export class Sim {
       else if (c.role === 'npc') this.npc(c);
       else if (c.role === 'cow') this.cowThink(c);
       else this.agent(c);
-      if (c.player) { c.input.dive = c.input.k1 = c.input.k2 = c.input.k3 = c.input.k4 = c.input.tap = false; } // edge-triggered keys
+      if (c.player) { c.input.dive = c.input.k1 = c.input.k2 = c.input.k3 = c.input.k4 = c.input.tap = false; c.input.emote = 0; c.input.ring = null; } // edge-triggered keys
     }
     this.stepWhistles();
     this.contacts();

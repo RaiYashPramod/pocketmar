@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { BUST, CUFF, floored } from './sim.js';
 
 const { Quaternion: Q, Vector3: V, Matrix4: M4 } = THREE, PI = Math.PI, TAU = PI * 2, RAD = PI / 180;
 const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x)), lerp = (a, b, t) => a + (b - a) * t;
@@ -56,7 +57,7 @@ export class Rig {
     this.ph = Math.random(); this.k = {}; this.tilt = { x: 0, z: 0, vx: 0, vz: 0 }; this.v = { x: 0, z: 0 }; this.sc = { x: 0, z: 0, vx: 0, vz: 0 };
     this.look = 0; this.t = Math.random() * 50; this.blink = 2; this.yaw = null; this.turnV = 0; this.up = new Set(model.order.filter(n => /^(clav|arm|fore|hand|idx|mid|rng|pky|tha|thb)/.test(n)));
     this.armR = new Set([...this.up].filter(n => n.endsWith('R')));
-    this.wallet = { on: false, p: new V(), q: new Q() }; this.bag = { on: false, p: new V(), rx: 0 };
+    this.wallet = { on: false, p: new V(), q: new Q() }; this.bag = { on: false, p: new V(), rx: 0 }; this.cuffs = { on: false, p: [new V(), new V()], q: [new Q(), new Q()] };
   }
   // --- authoring helpers, degrees. For limbs: x+ swings back, x- swings forward ---
   r(p, n, x = 0, y = 0, z = 0) { p.w[n].multiply(_q.setFromEuler(_e.set(x * RAD, y * RAD, z * RAD, 'XYZ'))); }
@@ -139,8 +140,8 @@ export class Rig {
     p.mouth = 2.4;
   }
   sit(p) {
-    const br = Math.sin(this.t * 1.7); p.off.set(0, -0.335, -0.46); this.r(p, 'hips', -5); this.r(p, 'chest', 7 + br, 0); this.r(p, 'head', -2, Math.sin(this.t * 0.3) * 24);
-    for (const s of ['L', 'R']) { this.leg(p, s, 0.40, 0.09 - 0.445, 0, -5 * RAD); this.arm(p, s, 26, -32, 40); this.hand(p, s, 'relax'); }
+    const br = Math.sin(this.t * 1.7), H = this.m.H; p.off.set(0, -0.335, -0.56); this.r(p, 'hips', -10); this.r(p, 'chest', 5 + br, 0); this.r(p, 'head', 3, Math.sin(this.t * 0.3) * 24); // well back on the plank, leaning on the backrest
+    for (const [s, q] of [['L', 1], ['R', -1]]) { this.leg(p, s, 0.40, 0.09 - 0.445, 0, -10 * RAD); this.reach(p, s, new V(H['thigh' + s].x * 1.2, H.thighL.y - 0.335 + 0.09, -0.56 + 0.26), 1, new V(-q * 0.3, -0.3, 0.9).normalize()); this.hand(p, s, 'relax'); } // hands rest on the thighs
   }
   habit(p, kind) { // what people do while they wait
     const t = this.t;
@@ -153,6 +154,51 @@ export class Rig {
     const t = this.t * 15; p.off.set(Math.sin(t * 0.7) * 0.03, -0.06, 0.05); this.r(p, 'hips', 20, Math.sin(t) * 9); this.r(p, 'chest', 6, -Math.sin(t) * 14); this.r(p, 'head', -20, Math.sin(t * 0.5) * 22);
     for (const [s, k] of [['L', 0], ['R', PI]]) { this.leg(p, s, Math.cos(t + k) * 0.22 - 0.06, 0.1 + Math.max(0, Math.sin(t + k)) * 0.15 - 0.72, 15, 20 * RAD); this.arm(p, s, 10, -70 + Math.sin(t + k) * 40, 50); this.hand(p, s, 'open'); }
     p.mouth = 3;
+  }
+  nabbed(p, how, e, fl) { // hands up (or flat on the floor), arms pulled behind the back one at a time, then hauled upright
+    const k = how === 'tackle', b = Rig.tmp ||= new Pose(this.m.order), w = Math.sin(this.t * 17) * (1 - ss(0.85, 1.25, e)), bend = k ? 30 * (1 - ss(1.45, BUST, e)) : 38 * ss(0.4, 0.62, e) * (1 - ss(1.2, 1.7, e));
+    const back = { R: ss(0.4, 0.62, e), L: ss(0.62, 0.86, e) }, arms = (o, x, el) => { for (const h of ['L', 'R']) { const u = back[h]; this.arm(o, h, lerp(6, 46, u), lerp(x + w * 9, 24, u), lerp(el, -34, u)); this.hand(o, h, u < 0.5 ? 'open' : 'fist'); } };
+    p.off.set(w * 0.015, -0.05 - bend * 0.0012, -0.03 - bend * 0.004); this.r(p, 'hips', bend, w * 4); this.r(p, 'chest', bend * 0.3, -w * 8); this.r(p, 'head', -bend * 0.7, w * 14); arms(p, -158, 26);
+    for (const s of ['L', 'R']) this.leg(p, s, s === 'L' ? 0.1 : -0.08, 0.09 - this.m.H.thighL.y - p.off.y, 0, bend * RAD);
+    p.mouth = 2.6;
+    if (fl > 0.01) {
+      b.reset(); b.off.set(0, 0.17 - this.m.H.hips.y, 0); this.r(b, 'hips', 87, 0, w * 5); this.r(b, 'chest', -7, w * 5); this.r(b, 'neck', -14); this.r(b, 'head', -16, 52 + w * 10); arms(b, -128, 34);
+      for (const [s, q] of [['L', 1], ['R', -1]]) { b.w['shin' + s].setFromAxisAngle(X, (14 + Math.max(0, w * q) * 52) * RAD); b.w['foot' + s].setFromAxisAngle(X, 50 * RAD); } // kicking
+      b.mouth = 3; p.mix(b, fl);
+      for (const s of ['L', 'R']) p.w['shin' + s].multiply(_q.setFromAxisAngle(X, Math.sin(fl * PI) * 62 * RAD)); // knees come under on the way up
+    }
+  }
+  arresting(p, c, how, e, fl) { // the officer: astride the thief on the floor, or right behind them
+    const o = c.arrest.thief, H = this.m.H.thighL.y, b = Rig.tmp ||= new Pose(this.m.order), s = Math.sin(c.yaw), k = Math.cos(c.yaw), work = Math.sin(this.t * 13) * 0.02 * (1 - ss(0.95, 1.15, e));
+    p.off.set(0, -0.07, 0); this.r(p, 'hips', 12); this.r(p, 'chest', 8); this.r(p, 'head', 2);
+    this.leg(p, 'L', 0.2, 0.1 - H + 0.07, 0, 12 * RAD); this.leg(p, 'R', -0.22, 0.12 - H + 0.07, 16, 12 * RAD);
+    if (fl > 0.01) { // kneeling
+      b.reset(); b.off.set(0, 0.47 - H, -0.02); this.r(b, 'hips', 26); this.r(b, 'chest', 14); this.r(b, 'head', -6);
+      for (const [q, z] of [['L', 1], ['R', -1]]) { this.leg(b, q, -0.3, 0.09 - 0.47, 62, 26 * RAD); b.w['thigh' + q].premultiply(_q.setFromAxisAngle(Z, z * 0.3)); }
+      p.mix(b, fl);
+    }
+    const grab = how === 'tackle' ? 1 : ss(0.32, 0.5, e), y = lerp(lerp(1.28, 0.92, grab), 0.36, fl) + work, f = lerp(-0.13, 0.1, fl); // shoulder first, then the wrists
+    for (const h of ['L', 'R']) { const x = h === 'L' ? 0.1 : -0.1; this.reach(p, h, this.toModel(c, o.x + s * f + k * x, y + (h === 'L' ? work : -work), o.z + k * f - s * x), ss(0.04, 0.2, e)); this.hand(p, h, 'fist'); }
+    p.mouth = 1.6;
+  }
+  gesture(p, a, id, e, w) { // 1 point, 2 shrug, 3 taunt (whole body), 4 salute, 5 "oye!" with a wave. w: how far in, 0..1
+    const H = this.m.H, hy = H.head.y, beat = Math.sin(e * 15);
+    if (id === 1) { this.r(p, 'chest', 6 * w, 12 * w); p.mouth = lerp(p.mouth, 2.4, w); }
+    if (id === 2) { this.r(p, 'head', 4 * w, 0, 10 * w); this.r(p, 'chest', -3 * w); p.mouth = lerp(p.mouth, 1.8, w); }
+    if (id === 4) { this.r(p, 'chest', -6 * w); this.r(p, 'head', -4 * w); }
+    if (id === 5) { this.r(p, 'chest', -5 * w, -8 * w); this.r(p, 'head', -8 * w); p.mouth = lerp(p.mouth, 3.2, w); }
+    a.copy(p);
+    if (id === 1) { this.arm(a, 'R', 6, -84 - Math.abs(beat) * 6 * (1 - ss(0.15, 0.55, e)), 4); if (!this.far) { for (let i = 1; i < 4; i++) this.finger(a, 'R', i, 72, 88, 55); this.finger(a, 'R', 0, -4, 2, 2); this.finger(a, 'R', 4, 38, 48); } }
+    if (id === 2) for (const [h, q] of [['L', 1], ['R', -1]]) { const up = Math.sin(Math.min(1, e * 1.6) * PI) * 0.05; a.w['clav' + h].premultiply(_q.setFromAxisAngle(Z, q * (0.16 + up * 3))); this.reach(a, h, new V(q * 0.46, H.armL.y - 0.2 + up, 0.16), 1, new V(q * 0.85, 0.3, 0.4).normalize(), new V(q * 0.25, -0.9, -0.35)); this.hand(a, h, 'open'); } // palms out, shoulders up
+    if (id === 3) {
+      const s = Math.sin(e * 13), k = Math.cos(e * 13); a.reset(); a.off.set(s * 0.05, -0.06 - Math.abs(k) * 0.03, 0);
+      this.r(a, 'hips', 4, s * 16, s * 9); this.r(a, 'spine', 0, -s * 8, -s * 6); this.r(a, 'chest', -4, -s * 10, -s * 5); this.r(a, 'head', -6, s * 8, s * 8);
+      for (const [h, q] of [['L', 1], ['R', -1]]) { this.leg(a, h, q * 0.03, 0.09 - H.thighL.y - a.off.y, Math.max(0, s * q) * 26); this.arm(a, h, 34, -164 + s * q * 20, 34 + k * q * 22); this.hand(a, h, 'open'); }
+      a.mouth = 3; p.mix(a, w); return;
+    }
+    if (id === 4) { this.reach(a, 'R', new V(-0.2, hy + 0.2, 0.07), 1, new V(0.86, 0.5, 0.05).normalize(), new V(-1, -0.25, -0.15)); if (!this.far) { for (let i = 0; i < 4; i++) this.finger(a, 'R', i, 0, 2, 2); this.finger(a, 'R', 4, 20, 20); } } // flat hand to the brow, elbow out
+    if (id === 5) { this.arm(a, 'R', 18 + beat * 13, -164, 16 + beat * 10); this.hand(a, 'R', 'open'); this.reach(a, 'L', new V(0.07, hy + 0.03, 0.13), 1); this.hand(a, 'L', 'open'); }
+    p.mix(a, w, this.up);
   }
   crouch(p) {
     p.off.set(0, -0.3, -0.05); this.r(p, 'hips', 34); this.r(p, 'chest', 14); this.r(p, 'head', -30);
@@ -170,11 +216,11 @@ export class Rig {
       if (n === upto) break;
     }
   }
-  reach(p, s, target, w, fingersTo) { // two-bone arm IK to a point in model space
+  reach(p, s, target, w, fingersTo, elbow) { // two-bone arm IK to a point in model space; elbow: which way it sticks out, when not down and back
     this.fk(p, 'hand' + s);
     const { H } = this.m, A = 'arm' + s, F = 'fore' + s, N = 'hand' + s, l1 = H[A].distanceTo(H[F]), l2 = H[F].distanceTo(H[N]);
     const S = this.P[A], d = _v.copy(target).sub(S), L = clamp(d.length(), 0.12, l1 + l2 - 0.004); d.normalize();
-    const pole = _v2.set(s === 'L' ? 0.55 : -0.55, -0.75, -0.3); pole.addScaledVector(d, -pole.dot(d)).normalize();
+    const pole = elbow ? _v2.copy(elbow) : _v2.set(s === 'L' ? 0.55 : -0.55, -0.75, -0.3); pole.addScaledVector(d, -pole.dot(d)).normalize();
     const c = clamp((l1 * l1 + L * L - l2 * l2) / (2 * l1 * L), -1, 1);
     const du = new V().copy(d).multiplyScalar(c).addScaledVector(pole, Math.sqrt(1 - c * c)), el = new V().copy(S).addScaledVector(du, l1), df = new V().copy(S).addScaledVector(d, L).sub(el).normalize();
     const solve = (n, par, rest, dir) => { // aim bone along dir, keep parent's twist
@@ -221,13 +267,15 @@ export class Rig {
     if (sp > 0.05) this.ph = (this.ph + sp * dt / cyc) % 1;
     if (mv > 0.01) { a.reset(); this.gait(a, run, cyc); p.mix(a, mv); }
     const sk = this.ease('sk', c.skid > 0 ? 1 : 0, dt, 22); if (sk > 0.02) { a.reset(); this.skid(a); p.mix(a, sk); }
-    const he = this.ease('he', c.state === 'held' ? 1 : 0, dt, 14); if (he > 0.02) { a.reset(); this.held(a); p.mix(a, he); }
-    const cu = this.ease('cu', c.state === 'cuffed' ? 1 : 0, dt, 10); if (cu > 0.02) { a.copy(p); for (const h of ['L', 'R']) { this.arm(a, h, 46, 24, -34); this.hand(a, h, 'fist'); } this.r(a, 'chest', 6); this.r(a, 'neck', 10); this.r(a, 'head', 14); p.mix(a, cu); } // hands behind the back, head down
+    const ar = c.arrest, ae = ar ? now - ar.at : 9, mine = ar?.thief === c, nab = ar && ae >= 0 && ae < BUST + 0.1 && (mine ? c.state === 'held' || c.state === 'cuffed' : c.state === 'walk' && (ar.thief.state === 'held' || ar.thief.state === 'cuffed'));
+    const he = this.ease('he', c.state === 'held' && !nab ? 1 : 0, dt, 14); if (he > 0.02) { a.reset(); this.held(a); p.mix(a, he); }
+    const cu = this.ease('cu', c.state === 'cuffed' ? 1 : 0, dt, 10); if (cu > 0.02) { a.copy(p); for (const h of ['L', 'R']) { this.arm(a, h, 46, 24, -34); this.hand(a, h, 'fist'); } this.r(a, 'chest', 6, Math.sin(this.t * 2.3) * 9); this.r(a, 'neck', 10); this.r(a, 'head', 14, Math.sin(this.t * 0.9) * 30); p.mix(a, cu); } // hands behind the back, head down, still pulling a little
     const ja = this.ease('ja', c.state === 'jailed' ? 1 : 0, dt, 5); if (ja > 0.02) { a.copy(p); for (const h of ['L', 'R']) { this.arm(a, h, 14, -76, 34); this.hand(a, h, 'fist'); } this.r(a, 'head', 6, Math.sin(this.t * 0.7) * 20); p.mix(a, ja); } // holding the bars
     const di = this.ease('di', c.dive > 0 ? 1 : 0, dt, 25); if (di > 0.02) { a.reset(); this.dive(a); p.mix(a, di); }
+    const na = this.ease('na', nab ? 1 : 0, dt, nab ? 20 : 9); if (nab) { a.reset(); if (mine) this.nabbed(a, ar.how, ae, floored(ar.how, ae)); else this.arresting(a, c, ar.how, ae, floored(ar.how, ae)); p.mix(a, na); }
     if (c.state === 'getup') { a.reset(); this.crouch(a); p.mix(a, ss(0, 0.32, c.t)); }
 
-    const casual = !down && c.state === 'walk' && !c.steal && !c.check && sp < 0.3 && !(c.cross > 0) && c.trip <= 0;
+    const casual = !down && c.state === 'walk' && !c.steal && !c.check && sp < 0.3 && !(c.cross > 0) && c.trip <= 0 && !nab && !c.grip && !c.escort;
     const si = this.ease('si', casual && c.task?.kind === 'sit' ? 1 : 0, dt, 5); if (si > 0.01) { a.reset(); this.sit(a); if (c.idle === 1) this.habit(a, 1); p.mix(a, si); }
     const ha = this.ease('ha', casual && c.idle && c.task?.kind !== 'sit' && c.task?.kind !== 'hold' ? 1 : 0, dt, 5); if (ha > 0.01 && c.idle) { a.copy(p); this.habit(a, c.idle); p.mix(a, ha); }
     this.phone = (ha > 0.6 && (c.idle === 1 || c.idle === 2)) || (si > 0.8 && c.idle === 1);
@@ -247,7 +295,8 @@ export class Rig {
       this.r(p, 'chest', 0, this.look * 0.22 / RAD); this.r(p, 'neck', 0, this.look * 0.3 / RAD); this.r(p, 'head', 0, this.look * 0.38 / RAD); p.pupil = clamp(this.look * 0.5, -1, 1);
       // shove
       const st = now - c.shoveT; if (st < 0.42) { const e = st < 0.1 ? st / 0.1 : 1 - ss(0.16, 0.42, st); this.r(p, 'chest', 16 * e); a.copy(p); for (const h of ['L', 'R']) { this.arm(a, h, 22, -88, 14); this.hand(a, h, 'open'); } p.mix(a, e, this.up); }
-      if (c.grip) { const w = c.grip, g = this.toModel(c, w.x, 1.12, w.z), l = g.x > 0 ? 'L' : 'R'; g.x *= 0.72; this.reach(p, l, g, 1); this.hand(p, l, 'fist'); } // leading a prisoner by the arm
+      const em = c.emote, et = em ? now - em.at : 9; if (et >= 0 && et < 1.25) { this.phone = false; this.gesture(p, a, em.id, et, ss(0, 0.14, et) * (1 - ss(0.95, 1.22, et))); } // picked from the wheel
+      const led = c.grip || (c.escort?.state === 'cuffed' ? c.escort : null); if (led) { const w = led, g = this.toModel(c, w.x, 1.12, w.z), l = g.x > 0 ? 'L' : 'R'; g.x *= 0.72; this.reach(p, l, g, 1); this.hand(p, l, 'fist'); } // leading a prisoner by the arm
       // victim clutching a thief
       if (c.task?.kind === 'hold') { const g = this.toModel(c, c.task.who.x, 1.05, c.task.who.z).multiplyScalar(0.86); g.y = 1.02; for (const h of ['L', 'R']) { this.reach(p, h, g.clone().add(_v.set(h === 'L' ? 0.1 : -0.1, 0, 0)), 1); this.hand(p, h, 'fist'); } p.mouth = 3 + Math.sin(this.t * 18); }
     }
@@ -273,6 +322,8 @@ export class Rig {
     this.lid = lerp(this.lid ?? 0, this.blink < 0.11 ? 62 : wide ? -34 : c.steal ? 16 : 0, 1 - Math.exp(-28 * dt));
     this.r(p, 'lids', this.lid); this.r(p, 'brows', wide ? -9 : 0);
     this.apply(p);
+    this.cuffs.on = c.state === 'cuffed' || (nab && mine && ae > BUST - CUFF);
+    if (this.cuffs.on) ['L', 'R'].forEach((h, i) => { const d = _v.copy(this.m.H['hand' + h]).sub(this.m.H['fore' + h]).normalize(); this.cuffs.q[i].setFromUnitVectors(Z, d).premultiply(this.D['fore' + h]); this.cuffs.p[i].copy(d.applyQuaternion(this.D['fore' + h])).multiplyScalar(-0.015).add(this.P['hand' + h]); });
   }
   dip(p, c, w, got) { // the pickpocket move, aimed at the real back pocket
     const m = c.steal?.o; let t = 0;

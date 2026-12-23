@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { Hub, MemoryBus, RedisBus, pack, unpack } from '../lib/hub.js';
 import { RemoteSim } from '../lib/remote.js';
 import { decode, DT } from '../lib/net.js';
+import { needle } from '../lib/sim.js';
 import { fakeRedis } from './fake-redis.js';
 const wait = ms => new Promise(r => setTimeout(r, ms)), until = async (f, what, ms = 6000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('timed out: ' + what); await wait(20); } };
 const only = process.argv[2]; // part of a test name, to run just that one
@@ -55,7 +56,7 @@ await T('own movement under 80 ms lag each way: starts at once, stays close to t
   console.log(`      average error ${(sum / n * 100).toFixed(1)} cm over ${n} checks, above 60 cm: ${big}, largest single-frame jump ${(jump * 100).toFixed(0)} cm`); assert(sum / n < 0.3 && jump < 0.8); p.quit(); room.finish();
 });
 await T('drop and rejoin: same person, same money', async () => {
-  const hub = new Hub(new MemoryBus()), p = new Player(hub, 'thief'), o = new Player(hub, 'police'); await until(() => p.snaps > 2 && o.snaps > 2, 'join'); const { c, room } = inHub(hub, p); c.loot = 700; c.banked = 1200; p.quit(); await wait(200); assert.equal(c.player, false, 'bot covers');
+  const hub = new Hub(new MemoryBus()), p = new Player(hub, 'thief'), o = new Player(hub, 'police'); await until(() => p.snaps > 2 && o.snaps > 2, 'join'); const { c, room } = inHub(hub, p); room.sim.place(c, 10, 30); /* not at the gate, or the bot walks out with it */ c.loot = 700; c.banked = 1200; p.quit(); await wait(200); assert.equal(c.player, false, 'bot covers');
   c.state === 'walk' && (c.loot = 700); const q = new Player(hub, 'thief', { token: p.token, room: room.id }); await until(() => q.snaps > 2, 'rejoin'); assert.equal(inHub(hub, q).c, c); assert.equal(q.welcome.role, 'thief'); assert.equal(c.banked, 1200); assert(c.player); q.quit(); o.quit(); room.finish();
 });
 await T('16 players fit, the 17th opens another match', async () => {
@@ -103,16 +104,28 @@ await T('arrest over the network: both sides see names and money, only the offic
   const e = got.ev.find(e => e.type === 'caught'); assert.deepEqual([e.by, e.who, e.loot], ['Raju', 'Meena', 300]); assert.equal(got.b.flatMap(m => m.ev || []).filter(e => e.type === 'arrest' && e.who === 'Meena').length, 1); assert.equal(got.a.flatMap(m => m.ev || []).filter(e => e.type === 'arrest').length, 0); assert.deepEqual(room.jail(), [1, Math.ceil(t.c.t)]);
   room.sim.events.push({ type: 'breakout', id: t.c.id, x: 44, y: 0, z: 31, quiet: true, n: 1 }); await wait(150); const o = got.ev.find(e => e.type === 'breakout'); assert.equal(o.who, 'Meena'); assert.equal(o.id, undefined, 'does not point at the person who opened it'); a.quit(); b.quit();
 });
+await T('gestures and bribes over the network: everyone sees the gesture, only the officer sees the offer, the money moves', async () => {
+  const H = new Hub(new MemoryBus(), { match: 60 }), code = 'B7R3B', got = { a: [], b: [], ev: [] }, a = new Player(H, 'thief', { code, name: 'Meena' }), b = new Player(H, 'police', { code, name: 'Raju' }); await until(() => a.snaps > 3 && b.snaps > 3, 'in');
+  const room = [...H.rooms.values()][0], find = r => [...room.seats.values()].find(s => s.c.role === r), t = find('thief'), p = find('police');
+  for (const [k, s] of [['a', t], ['b', p]]) { const f = s.client.send.bind(s.client); s.client.send = m => { if (typeof m === 'string') { const j = JSON.parse(m); if (j.t === 'me') got[k].push(j); if (j.t === 'ev' && k === 'a') got.ev.push(...j.ev); } f(m); }; }
+  const once = (pl, f) => { let n = 0; pl.keys = s => { if (!n++) f(s.player.input); }; }, notes = k => got[k].flatMap(m => m.ev || []).filter(e => e.type === 'note').map(e => e.text);
+  room.sim.place(t.c, 0, 30); room.sim.place(p.c, 1, 30); once(a, i => { i.emote = 2; }); await until(() => b.sim.chars[a.welcome.me].emote?.id === 2, 'police see the shrug'); assert.equal(a.sim.player.emote.id, 2);
+  t.c.loot = 300; room.sim.caught(t.c, p.c, 'search'); t.c.bust.t = 0.01; await until(() => got.a.some(m => m.s === 'cuffed' && m.bo), 'cuffed, may offer'); assert.equal(got.a.at(-1).rg.length, 6); assert.equal(got.b.at(-1).rg, undefined, 'the ring is the thief\'s business');
+  let shoved = false; a.keys = s => { const g = s.player.ring, n = g && needle(g, s.time); if (g && !shoved && Math.abs(((n - g.at) % 360 + 540) % 360 - 180) < g.w / 2 - 8) { shoved = true; s.player.input.dive = true; s.player.input.ring = n; } }; await until(() => got.a.at(-1).rg?.[4] === 1, 'a well-timed Space on the browser counts on the server'); once(a, i => { i.tap = true; });
+  await until(() => got.b.some(m => m.u === 'Take the bribe: ₹150'), 'officer sees the offer'); assert(notes('b').some(n => n.includes('₹150'))); assert(notes('a').some(n => n.startsWith('Offered'))); assert(!got.ev.some(e => e.type === 'note'), 'nobody else is told'); assert(got.a.at(-1).bo === undefined, 'one offer');
+  once(b, i => { i.tap = true; }); await until(() => got.ev.some(e => e.type === 'bribe'), 'taken'); await wait(150); assert.deepEqual([got.a.at(-1).s, got.a.at(-1).loot, got.b.at(-1).bb, got.b.at(-1).ar, got.b.at(-1).es], ['walk', 150, 150, 0, undefined]); a.quit(); b.quit();
+});
 await T('coming back on the other side works; coming back on the same side keeps the person', async () => {
   const H = new Hub(new MemoryBus(), { match: 60 }), code = 'S7D3S', token = 'switching-sides-1', a = new Player(H, 'thief', { code, token }); await until(() => a.snaps > 3, 'in'); const me = a.welcome.me; a.quit(); await wait(100);
   const b = new Player(H, 'thief', { code, token }); await until(() => b.snaps > 3, 'back'); assert.equal(b.welcome.me, me); // b stays connected: on a refresh the new line opens before the old one closes
   const c = new Player(H, 'police', { code, token }); await until(() => c.snaps > 3, 'police'); assert.equal(c.welcome.role, 'police'); assert.deepEqual([...H.rooms.values()][0].sim.counts(), { thief: 0, police: 1 }); b.quit(); await wait(100); assert.equal([...H.rooms.values()][0].humans.p, 1, 'old line closing late changes nothing'); c.quit();
 });
-await T('voice: setup is passed on only between people who switched it on; you hear only talkers nearby; never in public games', async () => {
+await T('voice: setup is passed on only between people who switched it on; you hear everyone nearby, thief or police, and see who is speaking; never in public games', async () => {
   const H = new Hub(new MemoryBus(), { match: 60 }), code = 'V7C3S', ps = ['thief', 'police', 'police'].map((r, i) => new Player(H, r, { code, name: 'N' + i })), [a, b, c] = ps; await until(() => ps.every(p => p.snaps > 3), 'in');
   const last = (p, t) => p.raw.map(x => JSON.parse(x)).filter(m => m.t === t).at(-1); a.say({ t: 'rtc', on: 1 }); b.say({ t: 'rtc', on: 1 }); await wait(100); const va = last(a, 'voice'), vb = last(b, 'voice'); assert.deepEqual(va.list, [[vb.me, 'N1']]); assert.equal(last(c, 'voice'), undefined);
   a.say({ t: 'rtc', to: vb.me, d: { type: 'offer', sdp: 'x', extra: 1 } }); a.say({ t: 'rtc', to: vb.me, d: { type: 'offer', sdp: 'y'.repeat(13000) } }); c.say({ t: 'rtc', to: vb.me, d: { type: 'offer', sdp: 'z' } }); await wait(100); assert.deepEqual(b.raw.map(x => JSON.parse(x)).filter(m => m.t === 'rtc'), [{ t: 'rtc', from: va.me, name: 'N0', d: { type: 'offer', sdp: 'x' } }]);
-  const A = inHub(H, a), B = inHub(H, b); A.room.sim.place(A.c, 0, 30); A.room.sim.place(B.c, 5, 30); a.keys = s => { s.player.input.talk = true; }; await wait(300); assert.equal(last(b, 'me').vo?.[0][0], va.me); assert(Math.abs(last(b, 'me').vo[0][1]) < 1); assert.equal(last(a, 'me').vo, undefined); assert.equal(last(c, 'me').vo, undefined);
+  const A = inHub(H, a), B = inHub(H, b); A.room.sim.place(A.c, 0, 30); A.room.sim.place(B.c, 5, 30); await wait(250); assert.deepEqual([last(b, 'me').vo?.[0][0], last(b, 'me').vo[0][4]], [va.me, 0], 'police hear a silent thief nearby: the line is open'); assert.deepEqual([last(a, 'me').vo?.[0][0], last(a, 'me').vo[0][4]], [vb.me, 0], 'and the thief hears the police');
+  a.keys = s => { s.player.input.talk = true; }; await wait(300); assert.equal(last(b, 'me').vo[0][4], 1, 'speaking'); assert(Math.abs(last(b, 'me').vo[0][1]) < 1); assert.equal(last(a, 'me').vo[0][4], 0); assert.equal(last(c, 'me').vo, undefined);
   A.room.sim.place(B.c, 30, 20); await wait(250); assert.equal(last(b, 'me').vo, undefined, 'too far'); a.quit(); await wait(100); assert.deepEqual(last(b, 'voice').list, []); b.quit(); c.quit();
   const P = new Hub(new MemoryBus(), { match: 60 }), d = new Player(P, 'thief'); await until(() => d.snaps > 3, 'public'); d.say({ t: 'rtc', on: 1 }); await wait(100); assert.equal(last(d, 'voice'), undefined); d.quit();
 });
