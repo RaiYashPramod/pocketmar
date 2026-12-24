@@ -195,7 +195,7 @@ await T('blend in: a wanted thief is forgotten 3 times faster standing casual or
 await T('fake accusation: the passenger in front gets the police on them, the crowd turns, a wanted thief is not believed', async () => {
   const s = await createSim({ ...quiet, npcs: 4, police: 1, role: 'thief' }), p = s.player, [v, ...crowd] = s.chars.filter(c => c.role === 'npc'), cop = s.chars.find(c => c.role === 'police');
   put(s, p, 2, 30); put(s, v, 2, 32.5); v.task = { kind: 'stand', t: 99 }; crowd.forEach((c, i) => { put(s, c, 5 + i, 34); c.task = { kind: 'stand', t: 99 }; }); put(s, cop, 2, 42, Math.PI);
-  p.input.k3 = true; s.step(); assert(v.accused > s.time, 'accused'); assert.equal(p.heat, 3); assert.equal(p.emote.id, 1); assert(p.cd.accuse > s.time + 39); assert(s.events.some(e => e.type === 'chor' && e.id === p.id));
+  p.input.k3 = true; s.step(); assert(v.accused > s.time, 'accused'); assert.equal(p.heat, 0, 'the accuser is not marked'); assert(!s.marks(cop).includes(p)); assert.equal(p.emote.id, 1); assert(p.cd.accuse > s.time + 39); assert(s.events.some(e => e.type === 'chor' && e.id === p.id));
   assert(crowd.every(c => c.task.kind === 'gawk'), 'crowd looks'); let chased = false; run(s, 1.5, () => { chased ||= cop.brain.target === v; }); assert(chased, 'constable goes for the passenger'); assert(s.marks(cop).includes(v) || !s.sees(cop, v, 26));
   const t = await createSim({ ...quiet, npcs: 1, role: 'thief' }), q = t.player, w = t.chars.find(c => c.role === 'npc'); put(t, q, 2, 30); put(t, w, 2, 32); w.task = { kind: 'stand', t: 99 }; q.heat = 5; q.input.k3 = true; t.step(); assert(!w.accused); assert(!q.cd.accuse);
 });

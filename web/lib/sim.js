@@ -44,7 +44,7 @@ export const JAIL = { time: 25, crowd: 15, reach: 2.4, break: 5, key: 0.6, rewar
 // How far down an arrested thief is, e seconds in: a tackle puts them on the floor, then the officer hauls them up.
 export const floored = (how, e) => { const k = x => (x = Math.max(0, Math.min(1, x))) * x * (3 - 2 * x); return how === 'tackle' ? k(e / 0.2) * (1 - k((e - 1.15) / 0.55)) : 0; };
 // Gestures (input.emote is 1..5). ACCUSE: a thief points at a passenger. BRIBE: a cuffed thief offers half the loot, once per arrest.
-export const EMOTES = ['point', 'shrug', 'taunt', 'salute', 'wave'], ACCUSE = { cd: 40, r: 4.5, time: 8, heat: 3 }, BRIBE = { time: 5, grace: 2 }, BLEND = 3;
+export const EMOTES = ['point', 'shrug', 'taunt', 'salute', 'wave'], ACCUSE = { cd: 40, r: 4.5, time: 8, heat: 0 }, BRIBE = { time: 5, grace: 2 }, BLEND = 3;
 // A thief who sits on a bench or stands about like a passenger (C) is forgotten BLEND times faster.
 export const blending = c => c.role === 'thief' && c.state === 'walk' && !c.steal && !(c.speed > 0.3) && (c.task?.kind === 'sit' || c.idle > 0);
 // Slipping out of an officer's grip: a needle runs round a ring, Space while it is on the yellow arc is a shove. RING.hits shoves and the officer goes down.

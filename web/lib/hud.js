@@ -135,7 +135,7 @@ export function createHud(sim, code) {
       if (toastT > 0 && (toastT -= dt) <= 0) show(toastE, false);
       if (helpT > 0) helpT -= dt; show(keys, helpT > 0); show(hint, helpT <= 0);
 
-      const vc = hud.voice; show(mic, !!vc); if (vc) { html(mic, (!vc.on ? 'Voice: listening only' : vc.off ? '<kbd>N</kbd> Your mic is off' : `Mic on${vc.peers.size ? ', people near you hear you' : ' (nobody else has voice on)'} &nbsp; <kbd>N</kbd> Mic off`) + (vc.muted ? ' &nbsp; <kbd>M</kbd> Others muted' : ' &nbsp; <kbd>M</kbd> Mute others')); cls(mic, 'live', vc.talking); }
+      const vc = hud.voice, said = vc ? (sim.talkers || []).filter(t => t[4]).map(t => vc.peers.get(t[0])?.name).filter(Boolean) : []; show(mic, !!vc); if (vc) { html(mic, (!vc.on ? 'Voice: listening only' : vc.off ? '<kbd>N</kbd> Your mic is off' : `Mic on${vc.peers.size ? ', people near you hear you' : ' (nobody else has voice on)'} &nbsp; <kbd>N</kbd> Mic off`) + (vc.muted ? ' &nbsp; <kbd>M</kbd> Others muted' : ' &nbsp; <kbd>M</kbd> Mute others') + (said.length ? `<br>Speaking near you: <b>${said.map(esc).join(', ')}</b>` : '')); cls(mic, 'live', vc.talking); } // names only: nothing in the station shows which person a voice belongs to
 
       // labels that hang in the world
       let k = 0; const walking = me.state === 'walk', put = (c, t, x, y, z) => { const p = view.project(x, y, z); if (p) mark(k++, c, t, p[0], p[1]); };
@@ -146,7 +146,6 @@ export function createHud(sim, code) {
       const sign = (c, t, x, y, z) => { if (view.project(x, y, z)) return put(c, t, x, y, z); const d = Math.atan2(x - me.x, z - me.z) - (view.mode === 'high' ? Math.PI : view.yaw), s = Math.sin(d); edge.push([c, s > 0 ? `\u25C0 ${t}` : `${t} \u25B6`, s > 0]); }, edge = [], away = (x, z) => Math.round(Math.hypot(x - me.x, z - me.z));
       if (!th && me.escort) sign('cam', `POLICE STATION ${away(CELL.x, CELL.z)} m`, CELL.x, 3.6, CELL.z);
       if (th && cells && walking && Math.hypot(CELL.x - me.x, CELL.z - me.z) > 5) sign('mate', `JAIL: ${cells[0]} inside${cells[1] ? `, ${cells[1]}s` : ''}`, CELL.x, 3.6, 34);
-      for (const [, x, z, y, on] of sim.talkers || []) if (on) put('talk', '\u2022\u2022\u2022', x, y + 2.55, z);
       const lit = me.lit?.who || me.lit; if (lit) put('', 'THIEF', lit.x, 2.45 + lit.y, lit.z);
       const fresh = me.prints?.list[0]; if (fresh && !lit) sign('trail', `TRAIL ${away(fresh.x, fresh.z)} m`, fresh.x, fresh.y + 0.9, fresh.z);
       if (th && me.loot && walking && !sim.lab) { const g = GATES.reduce((p, x) => (Math.abs(x - me.x) < Math.abs(p - me.x) ? x : p)), shut = sim.gatesShut - now, t2 = shut > 0 ? `LOCKED ${Math.ceil(shut)}s` : `EXIT ${away(g, 43)} m`; sign(shut > 0 ? '' : 'exit', t2, g, 3.2, 43); }
