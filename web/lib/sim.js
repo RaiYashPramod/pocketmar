@@ -47,9 +47,11 @@ export const floored = (how, e) => { const k = x => (x = Math.max(0, Math.min(1,
 export const EMOTES = ['point', 'shrug', 'taunt', 'salute', 'wave'], ACCUSE = { cd: 40, r: 4.5, time: 8, heat: 0 }, BRIBE = { time: 5, grace: 2 }, BLEND = 3;
 // A thief who sits on a bench or stands about like a passenger (C) is forgotten BLEND times faster.
 export const blending = c => c.role === 'thief' && c.state === 'walk' && !c.steal && !(c.speed > 0.3) && (c.task?.kind === 'sit' || c.idle > 0);
-// Slipping out of an officer's grip: a needle runs round a ring, Space while it is on the yellow arc is a shove. RING.hits shoves and the officer goes down.
-// Each shove makes the arc narrower and the needle faster, and turns it round; a miss costs one shove and RING.miss seconds. Angles in degrees, 0 at the top, clockwise.
-export const RING = { hits: 4, w: 58, shrink: 6, sp: 230, faster: 25, miss: 0.6, lag: 80 };
+// Slipping out of an officer's grip: now and then a ring shows up with a needle running round it; Space while the needle is on the yellow arc is a shove.
+// Enough shoves and the officer goes down. How many depends on how far the police station is when you are caught: about RING.share of the walk if you
+// never miss, never fewer than RING.min, so close to the station there is no time. Where the arc is, how wide (w), how fast and which way the needle
+// goes (sp) and how long until the next ring (gap) are different every time. A miss costs RING.miss shoves. Angles in degrees, 0 at the top, clockwise.
+export const RING = { per: 3.2, share: 0.75, min: 3, max: 12, w: [32, 48], sp: [240, 360], gap: [1.2, 3.4], first: 0.8, miss: 2, lag: 80 };
 export const needle = (g, time) => (((time - g.t0) * g.sp) % 360 + 360) % 360;
 const apart = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180);
 export const newInput = () => ({ mx: 0, mz: 0, sprint: false, act: false, use: false, dive: false, k1: false, k2: false, k3: false, k4: false, tap: false, emote: 0, ring: null }); // ring: where the player saw the needle when they pressed
@@ -488,7 +490,7 @@ export class Sim {
       if (o && c.bust.t > CUFF && c.bust.t - DT <= CUFF) this.emit('cuff', c);
       if ((c.bust.t -= DT) > 0) return;
       const by = c.bust.by; c.bust = null; if (!by) return this.lockUp(c, null);
-      c.state = 'cuffed'; c.t = JAIL.walk; c.free = 0; c.ring = this.newRing(0); return;
+      c.state = 'cuffed'; c.t = JAIL.walk; c.free = 0; c.ring = this.newRing(0, Math.max(RING.min, Math.min(RING.max, Math.round((Math.hypot(CELL.x - c.x, CELL.z - c.z) + (c.lv ? 25 : 0)) / T('escortSpeed') * RING.share / RING.per))), RING.first); return;
     }
     c.t -= DT; c.vx = c.vz = 0; c.free -= 0.22 * DT;
     if (!v || v.state !== 'walk') { this.release(c); c.state = 'walk'; return; }
@@ -520,18 +522,18 @@ export class Sim {
       else { c.offer = { amt: Math.floor(c.loot / 2), to: this.time + BRIBE.time }; this.note(c, `Offered ₹${c.offer.amt}. Waiting for the officer...`); this.note(p, `Your prisoner offers ₹${c.offer.amt} to walk free`); }
     }
     const g = c.ring;
-    if (g && c.input.dive && !(g.lock > this.time)) { // the press counts where the player saw the needle, as long as that is believable
+    if (g && c.input.dive && this.time >= g.t0) { // no ring on screen, no press. Otherwise it counts where the player saw the needle, as long as that is believable
       const a = needle(g, this.time), q = c.input.ring ?? a;
-      if (apart(q, a) < RING.lag && apart(q, g.at) <= g.w / 2) { c.ring = this.newRing(g.hits + 1); p.jolt.x += (p.x - c.x) * 3; p.jolt.z += (p.z - c.z) * 3; p.vx *= 0.3; p.vz *= 0.3; this.emit('tug', c, g.hits + 1 < RING.hits ? 'DHAKKA!' : ''); }
-      else { g.hits = Math.max(0, g.hits - 1); g.lock = this.time + RING.miss; this.note(c, 'Missed. The officer tightens the grip', 'bad'); }
-      c.free = c.ring.hits / RING.hits;
+      if (apart(q, a) < RING.lag && apart(q, g.at) <= g.w / 2) { c.ring = this.newRing(g.hits + 1, g.need); p.jolt.x += (p.x - c.x) * 3; p.jolt.z += (p.z - c.z) * 3; p.vx *= 0.3; p.vz *= 0.3; this.emit('tug', c, g.hits + 1 < g.need ? 'DHAKKA!' : ''); }
+      else { c.ring = this.newRing(Math.max(0, g.hits - RING.miss), g.need); this.note(c, 'Missed. The officer tightens the grip', 'bad'); }
+      c.free = c.ring.hits / g.need;
     }
-    if (c.ring?.hits >= RING.hits) { const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz) || 1; this.unhand(c); this.knock(p, dx / d * 5, dz / d * 5, { by: c }); return; } // the last shove floors the officer
+    if (c.ring?.hits >= c.ring?.need) { const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz) || 1; this.unhand(c); this.knock(p, dx / d * 5, dz / d * 5, { by: c }); return; } // the last shove floors the officer
     const s = Math.sin(p.yaw), k = Math.cos(p.yaw), x = p.x + k * 0.62 - s * 0.15, z = p.z - s * 0.62 - k * 0.15, dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz);
     if (d > 3 || c.lv !== p.lv) { c.x = c.px = p.x; c.z = c.pz = p.z; c.lv = p.lv; c.vx = c.vz = c.speed = 0; return; }
     const v = Math.min(7, d * 9); c.vx = d > 0.02 ? dx / d * v : 0; c.vz = d > 0.02 ? dz / d * v : 0; c.x += c.vx * DT; c.z += c.vz * DT; c.speed = v; this.turn(c, p.yaw, 9);
   }
-  newRing(hits) { return { t0: this.time, at: 80 + Math.floor(this.rnd(200)), w: RING.w - hits * RING.shrink, sp: (hits % 2 ? -1 : 1) * (RING.sp + hits * RING.faster), hits, lock: 0 }; } // never starts under the needle
+  newRing(hits, need, wait = this.rnd(...RING.gap)) { const r = (a, b) => a + this.rnd(b - a); return { t0: this.time + wait, at: 80 + Math.floor(this.rnd(200)), w: Math.round(r(...RING.w)), sp: Math.round(r(...RING.sp)) * (this.rnd() < 0.5 ? -1 : 1), hits, need }; } // t0: when it shows up; the needle starts at the top, never under the arc
   unhand(c) { // slipped away, or the officer went down
     const p = c.captor; if (p) { p.escort = null; this.note(p, 'Your prisoner got away!', 'bad'); }
     Object.assign(c, { captor: null, bust: null, state: 'walk', result: null, heat: 10, stamina: 1, winded: false, ignore: 0.5, free: 0 });

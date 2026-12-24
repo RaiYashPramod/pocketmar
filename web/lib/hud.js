@@ -1,5 +1,5 @@
 // Everything drawn over the picture during a match. Elements are made once; each frame only touches what changed.
-import { CCTV, SCAN, WHISTLE, LOCK, BUST, ACCUSE, BLEND, RING, blending, needle } from './sim.js';
+import { CCTV, SCAN, WHISTLE, LOCK, BUST, ACCUSE, BLEND, blending, needle } from './sim.js';
 import { GATES, CELL } from './world.js';
 const $ = id => document.getElementById(id);
 export const esc = s => String(s).replace(/[<&]/g, c => (c === '<' ? '&lt;' : '&amp;'));
@@ -20,7 +20,7 @@ const HELP = {
 };
 const WHEEL = ['Point', 'Shrug', 'Taunt', 'Salute', 'Oye!'], SLICE = Math.PI * 2 / WHEEL.length; // clockwise from the top; the gesture number is the place + 1
 const HOW = { search: 'searched you', tackle: 'tackled you' };
-const SLIP = 'On the way, press Space each time the needle crosses the yellow: four shoves floor the officer.', TIP = { search: SLIP, tackle: SLIP, crowd: 'Steal from behind, and let go when they show a question mark.' };
+const SLIP = 'On the way a ring appears now and then. Space while the needle is on yellow is a shove; enough shoves floor the officer. The longer the walk, the better your chance.', TIP = { search: SLIP, tackle: SLIP, crowd: 'Steal from behind, and let go when they show a question mark.' };
 
 export function createHud(sim, code) {
   const root = $('hud'), th = sim.player.role === 'thief', powers = sim.lab && !th ? [] : POWERS[sim.player.role], cache = new Map();
@@ -94,7 +94,7 @@ export function createHud(sim, code) {
       let t = '', a = null, b = null, tone = '';
       const cells = sim.jail || (sim.inmates ? (sim.inmates().length ? [sim.inmates().length, 0] : 0) : 0), atCell = !me.lv && Math.hypot(CELL.x - me.x, CELL.z - me.z) < 2.3;
       if (gone || me.bust) t = '';
-      else if (me.state === 'cuffed') { t = 'Under arrest. <kbd>Space</kbd> when the needle is on yellow' + ((sim.lab ? me.loot > 1 && !me.bribed : me.canBribe) ? ` &nbsp; <kbd>F</kbd> offer ₹${Math.floor(me.loot / 2)} bribe` : ''); a = ['Loose', me.free]; tone = 'bad'; }
+      else if (me.state === 'cuffed') { t = (me.ring && now < me.ring.t0 ? 'Under arrest. Wait for the ring' : 'Under arrest. <kbd>Space</kbd> when the needle is on yellow') + ((sim.lab ? me.loot > 1 && !me.bribed : me.canBribe) ? ` &nbsp; <kbd>F</kbd> offer ₹${Math.floor(me.loot / 2)} bribe` : ''); a = ['Loose', me.free]; tone = 'bad'; }
       else if (me.state === 'jailed') t = `In the cell. Out in ${Math.max(1, Math.ceil(me.t))}, or sooner if a friend opens the door`;
       else if (me.state === 'held') { t = '<kbd>Space</kbd> Mash to break free!'; a = ['Free', me.free]; b = ['Time left', me.t / 4]; tone = 'bad'; }
       else if (me.state === 'suspended') { t = `Suspended for searching innocent people. Back in ${Math.max(1, Math.ceil(me.t))}`; tone = 'bad'; }
@@ -119,7 +119,7 @@ export function createHud(sim, code) {
       const g = me.state === 'cuffed' ? me.ring : null; show(ring, !!g); // the way out of an officer's grip
       if (g) {
         if (R.g !== g || R.at !== g.at) { R.g = g; R.at = g.at; R.arc.setAttribute('d', `M ${on40(g.at - g.w / 2)} A 40 40 0 0 1 ${on40(g.at + g.w / 2)}`); }
-        R.nd.setAttribute('transform', `rotate(${needle(g, now).toFixed(1)})`); text(R.n, `${g.hits}/${RING.hits}`); cls(ring, 'miss', g.lock > now);
+        const up = now >= g.t0; if (up) R.nd.setAttribute('transform', `rotate(${needle(g, now).toFixed(1)})`); text(R.n, `${g.hits}/${g.need}`); cls(ring, 'wait', !up); // between chances only the count shows
       }
 
       // caught / escaped / made an arrest

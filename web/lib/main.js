@@ -81,7 +81,7 @@ addEventListener('keydown', e => {
   if (e.repeat) return;
   keys[e.code] = true;
   const i = sim.player.input;
-  if (e.code === 'Space') { i.dive = true; const me = sim.player; if (me.state === 'cuffed' && me.ring) i.ring = needle(me.ring, sim.time); } // the server judges the needle where you saw it
+  if (e.code === 'Space') { i.dive = true; const me = sim.player; if (me.state === 'cuffed' && me.ring && sim.time >= me.ring.t0) i.ring = needle(me.ring, sim.time); } // the server judges the needle where you saw it
   if (e.code === 'KeyC') { if (sim.lab) sim.player.idle = (sim.player.idle + 1) % 5; else i.casual = true; }
   if (e.code === 'Digit1') i.k1 = true;
   if (e.code === 'Digit2') i.k2 = true;
